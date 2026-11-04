@@ -88,7 +88,7 @@ Driver copies skip `*.log`: AMD's kernel driver keeps `atikmdag_dce_*.log` open 
 
 Replaces the non-goal "Linux guests".
 
-- Manual install only (no Linux auto-deploy). Secure Boot template `MicrosoftUEFICertificateAuthority`. The
+- Secure Boot template `MicrosoftUEFICertificateAuthority`. The
   guest OS (Windows or Linux) is chosen when creating a VM and can be changed on the VM's page.
 - Guest access is SSH with the native credential prompt (optionally remembered in Credential Manager). R13 turns
   off Data Exchange, which is how Hyper-V learns a guest's address, so the app asks for the Linux guest's address
@@ -103,3 +103,36 @@ Replaces the non-goal "Linux guests".
 - [ ] GPU-P in a Linux guest on consumer AMD (dxgkrnl from Microsoft's tree against the guest's distro kernel).
 - [ ] DDA on RDNA2/RDNA3 consumer cards: does the card come back after the VM shuts down (the known reset issue)?
 - [ ] The INF patch path for NVIDIA consumer drivers on Server (proven for AMD only).
+
+## Silent installs and Linux downloads (2026-11-04)
+
+Replaces "manual install only" above. Both operating systems install with no prompts from a username and password
+chosen in New virtual machine. Windows gets an offline local administrator (answer file; no Microsoft account).
+Linux gets a sudo account, stored only as a SHA-512 crypt hash, on a seed ISO deleted after the install.
+
+The app downloads Ubuntu LTS (Server ISO), Debian netinst, Fedora Everything netinst and openSUSE Tumbleweed NET
+from each publisher's release feed and verifies the published SHA-256. A user's own ISO is identified from its
+contents. Hyper-V can't pass kernel options, so:
+
+| Installer | Answer file on the seed ISO | Boot menu | Evidence |
+|---|---|---|---|
+| Ubuntu (Subiquity) | `user-data`, label CIDATA | Patched copy: adds `autoinstall`, or it prompts before wiping | Canonical docs; real 24.04.5 and 26.04.1 ISOs |
+| Debian (d-i) | `preseed.img` (cpio with `/preseed.cfg`), GRUB loads it as a second initrd | Patched copy | Debian guide (initrd preseed); real 13.7 ISO |
+| Fedora, RHEL family (Anaconda) | `ks.cfg`, label OEMDRV | Unmodified | The `LABEL=OEMDRV` rule and `fetch-kickstart-disk` in Fedora 45's initrd |
+| openSUSE (AutoYaST) | `autoinst.xml`, label OEMDRV | Patched copy, including the copy in the EFI image | openSUSE guide; real NET ISO |
+
+The seed is a DVD, so an installer can't choose it as the target disk. The patch pads the new menu to the old
+file's exact length, so no ISO structure changes; the original ISO is never touched. Each installer powers the VM
+off when it finishes, which is the app's signal. It then removes both DVD drives, boots from the disk, and fails if
+the disk is under 1 GB. Stays manual, with the reason shown: any ISO without one of these installers (Arch, Linux
+Mint and other live installers, Fedora Workstation Live, Agama-based openSUSE images).
+
+SteamOS was investigated and dropped. Valve's only image is a Steam Deck recovery image; its installer hard-codes
+`/dev/nvme0n1`, and its `linux-neptune` kernel (3.8.14) has no Hyper-V support (`CONFIG_HYPERV` off), so it can't
+see a Gen 2 disk or a partitioned or dedicated GPU, both of which arrive over VMBus.
+
+Open, needs a host:
+- [ ] First end-to-end run of each installer in a Hyper-V VM. Nothing has booted yet.
+- [ ] openSUSE NET: `install=` isn't set; the docs don't say whether AutoYaST defaults to the online repository.
+- [ ] Ubuntu Desktop ISOs are detected as Subiquity; autoinstall from CIDATA is unproven there. The app downloads Server.
+- [ ] Patched GRUB menus under Secure Boot with the Microsoft UEFI CA template.

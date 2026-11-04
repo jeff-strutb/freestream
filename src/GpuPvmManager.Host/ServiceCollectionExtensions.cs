@@ -31,6 +31,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<HostDriverUpdateService>();
         services.AddSingleton<DedicatedGpuService>();
         services.AddSingleton<LinuxGuestService>();
+        services.AddSingleton<LinuxDeployService>();
         return services;
     }
 }

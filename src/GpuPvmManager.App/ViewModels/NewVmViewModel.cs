@@ -4,6 +4,7 @@ using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using GpuPvmManager.App.Services;
+using GpuPvmManager.Core.Deploy;
 using GpuPvmManager.Core.Rules;
 using GpuPvmManager.Core.Validation;
 using GpuPvmManager.Host.Dto;
@@ -18,14 +19,23 @@ public sealed record EditionChoice(EditionDto Edition)
     public override string ToString() => Display;
 }
 
+/// <summary>A distribution the app can download, or null for an ISO the user already has.</summary>
+public sealed record LinuxChoice(DistroImage? Image)
+{
+    public string Display => Image?.Name ?? "Use My Own ISO…";
+    public override string ToString() => Display;
+}
+
 /// <summary>
-/// New virtual machine: seven input steps, then one journaled run. With Deploy Windows automatically on, the
-/// drivers are copied offline before Windows first starts, so the first boot already has a working GPU.
+/// New virtual machine: seven input steps, then one journaled run. Windows and Linux both install with no prompts
+/// from a username and password. For Windows the drivers are copied offline before it first starts, so the first
+/// boot already has a working GPU; Linux runs its own installer in the VM, which turns off when it's done.
 /// </summary>
 public partial class NewVmViewModel(
     ShellState shell,
     VmOperations ops,
     ImageDeployService images,
+    LinuxDeployService linux,
     VmService vms,
     DialogService dialogs,
     SettingsStore settings) : ObservableObject
@@ -34,10 +44,13 @@ public partial class NewVmViewModel(
     private Dispatcher _ui = Dispatcher.CurrentDispatcher;
     private InventorySnapshot? _snap;
     private OperationFailedException? _failure;
+    private LinuxIsoInfo? _linuxIso;
+    private bool _catalogLoaded;
 
     public ObservableCollection<SwitchChoice> Switches { get; } = [];
     public ObservableCollection<GpuChoice> GpuChoices { get; } = [];
     public ObservableCollection<EditionChoice> Editions { get; } = [];
+    public ObservableCollection<LinuxChoice> LinuxChoices { get; } = [new LinuxChoice(null)];
     public ObservableCollection<ValidationMessage> Messages { get; } = [];
     public ObservableCollection<string> ReviewLines { get; } = [];
 
@@ -69,6 +82,10 @@ public partial class NewVmViewModel(
     [ObservableProperty] private string _adminPassword = "";
     [ObservableProperty] private string _adminPasswordConfirm = "";
     [ObservableProperty] private bool _editionsLoading;
+    [ObservableProperty] private LinuxChoice? _selectedLinux;
+    [ObservableProperty] private bool _catalogLoading;
+    [ObservableProperty] private string _linuxIsoStatus = "";
+    [ObservableProperty] private bool _linuxDesktop = true;
     // 6. Graphics
     [ObservableProperty] private GpuChoice? _selectedGpu;
     [ObservableProperty] private double _allocationPercent = 100;
@@ -81,6 +98,7 @@ public partial class NewVmViewModel(
     [ObservableProperty] private bool _progressIndeterminate = true;
     [ObservableProperty] private string _stepText = "";
     [ObservableProperty] private Guid _createdVmId;
+    [ObservableProperty] private bool _isInstalling;
 
     public string StepHeader => $"Step {Step} of {StepCount}";
     public string StepTitle => Step switch
@@ -104,8 +122,19 @@ public partial class NewVmViewModel(
     public bool Step5 => Step == 5 && IsInput;
     public bool Step6 => Step == 6 && IsInput;
     public bool Step7 => Step == 7 && IsInput;
-    public bool AutoDeployAvailable => NewDisk && !IsLinux;
-    public bool ShowCredentials => AutoDeploy && NewDisk;
+    private bool LinuxCanInstallSilently => SelectedLinux?.Image is not null || _linuxIso?.CanInstallSilently == true;
+    public bool AutoDeployAvailable => NewDisk && (!IsLinux || LinuxCanInstallSilently);
+    public bool ShowCredentials => AutoDeploy && AutoDeployAvailable;
+    public bool ShowEditions => ShowCredentials && !IsLinux;
+    public bool ShowDesktopChoice => ShowCredentials && IsLinux;
+    public bool ShowIsoPicker => !IsLinux || SelectedLinux?.Image is null;
+    public string AutoDeployTitle => IsLinux ? "Install Linux automatically" : "Install Windows automatically";
+    public string AutoDeployCaption => IsLinux
+        ? "No prompts: the virtual machine installs Linux and turns itself off when it's done. Off: the ISO is attached for a manual install."
+        : "No prompts: applies Windows to the new disk and copies the GPU driver before the first boot. Off: the ISO is attached for a manual install.";
+    public string AccountCaption => IsLinux
+        ? "An administrator (sudo) account, created during the install."
+        : "An offline local administrator account. No Microsoft account or internet is needed.";
     public double MaxProcessors => _snap?.Host.LogicalProcessors ?? 64;
     public double MaxMemoryGB => _snap is null ? 4 : Math.Floor((_snap.Host.TotalMemoryBytes - Math.Min(_snap.Host.TotalMemoryBytes, settings.Current.HostMemoryReserveBytes)) / (double)ProvenRules.GiB);
     public bool HasGpuSelected => SelectedGpu?.Gpu is not null;
@@ -191,10 +220,14 @@ public partial class NewVmViewModel(
     partial void OnAutoDeployChanged(bool value) => Notify();
     partial void OnSelectedGuestOsChanged(string value)
     {
-        if (IsLinux) AutoDeploy = false;
         OnPropertyChanged(nameof(IsLinux));
+        Editions.Clear();
+        SelectedEdition = null;
+        IsoPath = "";
+        if (IsLinux) _ = LoadCatalogAsync();
         Notify();
     }
+    partial void OnSelectedLinuxChanged(LinuxChoice? value) => Notify();
     partial void OnSelectedGpuChanged(GpuChoice? value) => Notify();
     partial void OnAllocationPercentChanged(double value)
     {
@@ -203,7 +236,14 @@ public partial class NewVmViewModel(
         if (snapped != value) { AllocationPercent = snapped; return; }
         OnPropertyChanged(nameof(AllocationCaption));
     }
-    partial void OnIsoPathChanged(string value) { Editions.Clear(); SelectedEdition = null; }
+    partial void OnIsoPathChanged(string value)
+    {
+        Editions.Clear();
+        SelectedEdition = null;
+        _linuxIso = null;
+        LinuxIsoStatus = "";
+        Notify();
+    }
     partial void OnIsRunningChanged(bool value) => Notify();
     partial void OnIsFinishedChanged(bool value) => Notify();
     partial void OnHasFailedChanged(bool value) => Notify();
@@ -214,7 +254,8 @@ public partial class NewVmViewModel(
                  {
                      nameof(StepHeader), nameof(StepTitle), nameof(IsInput), nameof(CanGoBack), nameof(IsLastStep), nameof(IsNotLastStep),
                      nameof(Step1), nameof(Step2), nameof(Step3), nameof(Step4), nameof(Step5), nameof(Step6), nameof(Step7),
-                     nameof(AutoDeployAvailable), nameof(ShowCredentials), nameof(IsLinux), nameof(MaxProcessors), nameof(MaxMemoryGB),
+                     nameof(AutoDeployAvailable), nameof(ShowCredentials), nameof(ShowEditions), nameof(ShowDesktopChoice), nameof(ShowIsoPicker),
+                     nameof(AutoDeployTitle), nameof(AutoDeployCaption), nameof(AccountCaption), nameof(IsLinux), nameof(MaxProcessors), nameof(MaxMemoryGB),
                      nameof(ProcessorCaption), nameof(MemoryCaption), nameof(AllocationCaption), nameof(HasGpuSelected),
                  })
             OnPropertyChanged(p);
@@ -248,16 +289,23 @@ public partial class NewVmViewModel(
                     hard.Add("Choose an existing .vhdx file.");
                 break;
             case 5:
-                if (AutoDeploy && NewDisk)
+                if (IsLinux && SelectedLinux?.Image is null && !string.IsNullOrWhiteSpace(IsoPath) && File.Exists(IsoPath) && _linuxIso is null)
+                    hard.Add("Select Check ISO so the app can see which installer it has.");
+                else if (ShowCredentials)
                 {
-                    if (!File.Exists(IsoPath)) hard.Add("Choose a Windows 11 ISO image.");
+                    if (IsLinux)
+                    {
+                        if (SelectedLinux?.Image is { } image && SelectedSwitch?.Name is null && (image.Id != "ubuntu" || LinuxDesktop))
+                            hard.Add($"{image.Name} downloads packages while it installs. Go back and choose a virtual switch.");
+                    }
+                    else if (!File.Exists(IsoPath)) hard.Add("Choose a Windows 11 ISO image.");
                     else if (SelectedEdition is null) hard.Add("Choose an edition.");
-                    if (string.IsNullOrWhiteSpace(AdminName) || AdminName.IndexOfAny(['\\', '/', '"', '[', ']', ':', '|', '<', '>', '+', '=', ';', ',', '?', '*', '@']) >= 0)
-                        hard.Add("Enter a valid local administrator name.");
-                    if (string.IsNullOrEmpty(AdminPassword)) hard.Add("Enter a password for the administrator.");
+                    var nameProblem = IsLinux ? GuestAccount.ValidateLinuxName(AdminName.Trim()) : GuestAccount.ValidateWindowsName(AdminName.Trim());
+                    if (nameProblem is not null) hard.Add(nameProblem);
+                    if (string.IsNullOrEmpty(AdminPassword)) hard.Add("Enter a password.");
                     else if (AdminPassword != AdminPasswordConfirm) hard.Add("The passwords don't match.");
                 }
-                else if (!string.IsNullOrWhiteSpace(IsoPath) && !File.Exists(IsoPath))
+                else if (ShowIsoPicker && !string.IsNullOrWhiteSpace(IsoPath) && !File.Exists(IsoPath))
                     hard.Add($"{IsoPath} doesn't exist.");
                 break;
         }
@@ -333,10 +381,54 @@ public partial class NewVmViewModel(
         }
     }
 
+    private async Task LoadCatalogAsync()
+    {
+        if (_catalogLoaded) return;
+        CatalogLoading = true;
+        try
+        {
+            var images = await linux.GetCatalogAsync();
+            var own = LinuxChoices[^1];
+            LinuxChoices.Clear();
+            foreach (var i in images) LinuxChoices.Add(new LinuxChoice(i));
+            LinuxChoices.Add(own);
+            _catalogLoaded = images.Count > 0;
+            SelectedLinux ??= LinuxChoices[0];
+        }
+        finally
+        {
+            CatalogLoading = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task CheckIsoAsync()
+    {
+        if (!File.Exists(IsoPath)) { LinuxIsoStatus = "Choose an ISO image first."; return; }
+        try
+        {
+            _linuxIso = await LinuxDeployService.InspectAsync(IsoPath);
+            LinuxIsoStatus = _linuxIso.CanInstallSilently
+                ? $"{_linuxIso.Name}: can install automatically."
+                : $"{_linuxIso.Name}: {_linuxIso.Reason}";
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or EndOfStreamException)
+        {
+            _linuxIso = new LinuxIsoInfo(LinuxInstaller.Unsupported, Path.GetFileName(IsoPath), ex.Message);
+            LinuxIsoStatus = ex.Message;
+        }
+        Notify();
+    }
+
     [RelayCommand] private async Task BrowseFolderAsync() { if (await dialogs.PickFolderAsync() is { } p) Folder = p; }
     [RelayCommand] private async Task BrowseVhdxFolderAsync() { if (await dialogs.PickFolderAsync() is { } p) VhdxFolder = p; }
     [RelayCommand] private async Task BrowseExistingVhdxAsync() { if (await dialogs.PickFileAsync("Virtual hard disk", ".vhdx") is { } p) ExistingVhdxPath = p; }
-    [RelayCommand] private async Task BrowseIsoAsync() { if (await dialogs.PickFileAsync("Disk image", ".iso") is { } p) { IsoPath = p; await LoadEditionsAsync(); } }
+    [RelayCommand] private async Task BrowseIsoAsync() { if (await dialogs.PickFileAsync("Disk image", ".iso") is { } p)
+    {
+        IsoPath = p;
+        if (IsLinux) await CheckIsoAsync();
+        else await LoadEditionsAsync();
+    } }
 
     private void BuildReview()
     {
@@ -353,8 +445,13 @@ public partial class NewVmViewModel(
         L($"Startup memory: {StartupMemoryGB:0} GB, dynamic memory off");
         L(NewDisk ? $"New dynamically expanding virtual hard disk: {VhdxPath}, {VhdxSizeGB:0} GB" : $"Existing virtual hard disk: {ExistingVhdxPath}");
         L($"Virtual switch: {SelectedSwitch?.Display ?? "Not connected"}");
-        if (AutoDeploy && NewDisk)
-            L($"Deploy Windows automatically: {SelectedEdition?.Display} from {Path.GetFileName(IsoPath)}, administrator {AdminName}; device encryption prevented");
+        var linuxSource = SelectedLinux?.Image is { } download ? $"{download.Name} (downloaded, checksum verified)" : Path.GetFileName(IsoPath);
+        if (ShowCredentials && IsLinux)
+            L($"Install automatically: {linuxSource}, {(LinuxDesktop ? "with a desktop" : "no desktop")}, administrator account {AdminName.Trim()}. The virtual machine starts now and turns off when it's done");
+        else if (ShowCredentials)
+            L($"Install automatically: {SelectedEdition?.Display} from {Path.GetFileName(IsoPath)}, offline local account {AdminName.Trim()}; device encryption prevented");
+        else if (IsLinux && SelectedLinux?.Image is not null)
+            L($"Operating system: install manually from {linuxSource} (DVD first in boot order)");
         else
             L(string.IsNullOrWhiteSpace(IsoPath) ? "Operating system: install later" : $"Operating system: install manually from {Path.GetFileName(IsoPath)} (DVD first in boot order)");
         if (gpu is null)
@@ -366,7 +463,7 @@ public partial class NewVmViewModel(
             L("Partition adapter added by instance path with normalized allocation values (R7, R9, R10)");
             L(IsLinux
                 ? "Drivers: after Linux is installed, Set Up GPU in Linux on the virtual machine's page builds dxgkrnl and copies the host driver over SSH"
-                : AutoDeploy && NewDisk
+                : ShowCredentials
                     ? "Host GPU driver copied offline before Windows first starts (R11)"
                     : "Drivers: copy them after Windows is installed and the virtual machine is shut down (R11)");
             if (_snap?.Host is { IsServerSku: true, PolicyCompliant: false })
@@ -391,7 +488,11 @@ public partial class NewVmViewModel(
             VhdxSizeBytes = (ulong)VhdxSizeGB * ProvenRules.GiB,
             SwitchName = SelectedSwitch?.Name,
             IsoPath = string.IsNullOrWhiteSpace(IsoPath) ? null : IsoPath,
-            AutoDeploy = AutoDeploy && NewDisk && !IsLinux,
+            AutoDeploy = ShowCredentials && !IsLinux,
+            LinuxSilent = ShowCredentials && IsLinux,
+            LinuxImage = IsLinux ? SelectedLinux?.Image : null,
+            LinuxDesktop = LinuxDesktop,
+            TimeZone = TimeZoneInfo.TryConvertWindowsIdToIanaId(TimeZoneInfo.Local.Id, out var iana) ? iana : "Etc/UTC",
             GuestOs = IsLinux ? Core.Models.GuestOs.Linux : Core.Models.GuestOs.Windows,
             ImageIndex = SelectedEdition?.Edition.Index ?? 0,
             UiLanguage = SelectedEdition?.Edition.Languages.FirstOrDefault() ?? CultureInfo.CurrentUICulture.Name,
@@ -410,6 +511,7 @@ public partial class NewVmViewModel(
             ProgressIndeterminate = false;
             ProgressValue = (p.StepNumber - 1 + p.Percent / 100.0) / p.StepCount * 100;
             StepText = $"Step {p.StepNumber} of {p.StepCount}: {p.Text}";
+            IsInstalling = request.LinuxSilent && p.StepNumber == p.StepCount - 1;
         });
         try
         {
@@ -431,10 +533,11 @@ public partial class NewVmViewModel(
         }
         finally
         {
-            // The password exists only in the unattend file.
+            // Windows: the password exists only in the answer file. Linux: only its hash, on the seed disc.
             AdminPassword = "";
             AdminPasswordConfirm = "";
             IsRunning = false;
+            IsInstalling = false;
         }
     }
 

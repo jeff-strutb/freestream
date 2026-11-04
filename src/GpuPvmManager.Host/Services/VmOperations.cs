@@ -35,6 +35,13 @@ public sealed record CreateVmRequest
     public int GpuPercent { get; init; } = 100;
     public GuestOs GuestOs { get; init; } = GuestOs.Windows;
     public string? LinuxAddress { get; init; }
+
+    /// <summary>Install Linux with no prompts. AdminName and AdminPassword are its account.</summary>
+    public bool LinuxSilent { get; init; }
+    /// <summary>Download this instead of using IsoPath.</summary>
+    public DistroImage? LinuxImage { get; init; }
+    public bool LinuxDesktop { get; init; } = true;
+    public string TimeZone { get; init; } = "Etc/UTC";
 }
 
 public enum GpuChangeKind { None, SetAllocation, SwitchGpu, Add, Remove }
@@ -74,6 +81,7 @@ public sealed class VmOperations(
     ManifestStore manifests,
     SettingsStore settings,
     GuestProfileStore profiles,
+    LinuxDeployService linux,
     ILogger<VmOperations> log)
 {
     private static readonly JsonSerializerOptions RequestJson = new(ScriptProtocol.JsonOptions);
@@ -81,6 +89,7 @@ public sealed class VmOperations(
     public static class CreateSteps
     {
         public const string Preflight = "preflight";
+        public const string Media = "media";
         public const string Disk = "disk";
         public const string Vm = "vm";
         public const string Firmware = "firmware";
@@ -88,12 +97,14 @@ public sealed class VmOperations(
         public const string Integration = "integration";
         public const string Graphics = "graphics";
         public const string Drivers = "drivers";
+        public const string Install = "install";
         public const string Finish = "finish";
     }
 
     private static readonly (string, string)[] CreateStepList =
     [
         (CreateSteps.Preflight, "Preflight"),
+        (CreateSteps.Media, "Installer"),
         (CreateSteps.Disk, "Disk"),
         (CreateSteps.Vm, "Virtual machine"),
         (CreateSteps.Firmware, "Firmware and security"),
@@ -101,6 +112,7 @@ public sealed class VmOperations(
         (CreateSteps.Integration, "Integration services"),
         (CreateSteps.Graphics, "Graphics"),
         (CreateSteps.Drivers, "Drivers"),
+        (CreateSteps.Install, "Install the operating system"),
         (CreateSteps.Finish, "Finish"),
     ];
 
@@ -120,8 +132,11 @@ public sealed class VmOperations(
     {
         if (op.Kind != OperationKinds.CreateVm) return op.Kind is OperationKinds.DriverSync or OperationKinds.ModifyVm;
         var disk = op.Steps.FirstOrDefault(s => s.Name == CreateSteps.Disk);
+        var media = op.Steps.FirstOrDefault(s => s.Name == CreateSteps.Media);
         var auto = op.Request?["autoDeploy"]?.GetValue<bool>() ?? false;
-        return !auto || disk?.State is StepState.Done or StepState.Skipped;
+        var linux = op.Request?["linuxSilent"]?.GetValue<bool>() ?? false;
+        return (!auto || disk?.State is StepState.Done or StepState.Skipped)
+               && (!linux || media?.State is StepState.Done or StepState.Skipped);
     }
 
     public async Task<Guid> ResumeCreateAsync(OperationRecord op, InventorySnapshot snapshot,
@@ -168,6 +183,34 @@ public sealed class VmOperations(
                         await policy.ApplyAsync(Sub(report, CreateSteps.Preflight), ct).ConfigureAwait(false);
                     }
                 }).ConfigureAwait(false);
+
+            ct.ThrowIfCancellationRequested();
+            var mediaFolder = linux.WorkFolder(op.Id);
+            if (Pending(CreateSteps.Media))
+            {
+                if (!r.LinuxSilent && r.LinuxImage is null) journal.SkipStep(op, CreateSteps.Media, "Not needed");
+                else
+                {
+                    journal.RecordCreated(op, c =>
+                    {
+                        if (!c.Folders.Contains(mediaFolder, StringComparer.OrdinalIgnoreCase)) c.Folders.Add(mediaFolder);
+                    });
+                    await journal.RunStepAsync(op, CreateSteps.Media, async () =>
+                    {
+                        var sub = Sub(report, CreateSteps.Media);
+                        var iso = r.LinuxImage is { } image ? await linux.DownloadAsync(image, sub, ct).ConfigureAwait(false) : r.IsoPath!;
+                        if (!r.LinuxSilent)
+                        {
+                            linux.RecordIso(mediaFolder, iso);
+                            return;
+                        }
+                        var account = new LinuxAccount(r.Name, r.AdminName!,
+                            Sha512Crypt.Hash(r.AdminPassword ?? throw new InvalidOperationException("The password is required.")),
+                            r.TimeZone, LinuxAutoinstall.LocaleFor(r.Locale), r.LinuxDesktop);
+                        await linux.PrepareAsync(mediaFolder, iso, account, r.SwitchName is not null, sub, ct).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+                }
+            }
 
             ct.ThrowIfCancellationRequested();
             if (Pending(CreateSteps.Disk))
@@ -221,8 +264,14 @@ public sealed class VmOperations(
 
             ct.ThrowIfCancellationRequested();
             if (Pending(CreateSteps.Firmware))
-                await journal.RunStepAsync(op, CreateSteps.Firmware, () =>
-                    vms.ConfigureFirmwareAsync(vmId, r.AutoDeploy ? null : r.IsoPath, r.GuestOs, ct)).ConfigureAwait(false);
+                await journal.RunStepAsync(op, CreateSteps.Firmware, async () =>
+                {
+                    var downloaded = r.LinuxSilent || r.LinuxImage is not null;
+                    var iso = downloaded ? linux.InstallIso(mediaFolder) : r.AutoDeploy ? null : r.IsoPath;
+                    await vms.ConfigureFirmwareAsync(vmId, iso, r.GuestOs, ct).ConfigureAwait(false);
+                    if (r.LinuxSilent) await linux.AttachSeedAsync(vmId, mediaFolder, ct).ConfigureAwait(false);
+                    else if (downloaded) Directory.Delete(mediaFolder, recursive: true);
+                }).ConfigureAwait(false);
 
             ct.ThrowIfCancellationRequested();
             if (Pending(CreateSteps.GpuSettings))
@@ -248,6 +297,7 @@ public sealed class VmOperations(
             if (Pending(CreateSteps.Drivers))
             {
                 if (gpu is null) journal.SkipStep(op, CreateSteps.Drivers, "No GPU");
+                else if (r.GuestOs == GuestOs.Linux) journal.SkipStep(op, CreateSteps.Drivers, "Set up from the virtual machine's page after Linux is installed");
                 else if (!r.AutoDeploy)
                 {
                     manifests.MarkWaitingForWindows(vmId);
@@ -261,6 +311,14 @@ public sealed class VmOperations(
                     }, [r.VhdxPath]).ConfigureAwait(false);
             }
 
+            ct.ThrowIfCancellationRequested();
+            if (Pending(CreateSteps.Install))
+            {
+                if (!r.LinuxSilent) journal.SkipStep(op, CreateSteps.Install, "Not needed");
+                else await journal.RunStepAsync(op, CreateSteps.Install, () =>
+                    InstallLinuxAsync(vmId, snapshot.Host, mediaFolder, Sub(report, CreateSteps.Install), ct)).ConfigureAwait(false);
+            }
+
             if (Pending(CreateSteps.Finish))
                 await journal.RunStepAsync(op, CreateSteps.Finish, () => Task.CompletedTask).ConfigureAwait(false);
 
@@ -272,6 +330,27 @@ public sealed class VmOperations(
             throw await FailAsync(op, ex, started, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>Starts the VM and waits for the installer to power it off, which is its only signal that it's done.</summary>
+    private async Task InstallLinuxAsync(Guid vmId, HostInfo host, string folder, IProgress<ScriptProgress> progress, CancellationToken ct)
+    {
+        var vm = await vms.GetVmAsync(vmId, host, readGuest: false, ct).ConfigureAwait(false);
+        if (vm.IsOff) await vms.SetPowerAsync(vmId, PowerAction.Start, ct: ct).ConfigureAwait(false);
+        var started = DateTimeOffset.UtcNow;
+        while (true)
+        {
+            var minutes = (int)(DateTimeOffset.UtcNow - started).TotalMinutes;
+            progress.Report(new ScriptProgress(Math.Min(95, minutes * 3), $"Installing in the virtual machine, {minutes} min so far. Connect to it to watch."));
+            await Task.Delay(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            vm = await vms.GetVmAsync(vmId, host, readGuest: false, ct).ConfigureAwait(false);
+            if (vm.IsOff) break;
+            if (DateTimeOffset.UtcNow - started > LinuxInstallTimeout)
+                throw new InvalidOperationException($"{vm.Name} is still installing after {LinuxInstallTimeout.TotalHours:0} hours. Connect to it to see what the installer is waiting for.");
+        }
+        await linux.FinishAsync(vmId, folder, ct).ConfigureAwait(false);
+    }
+
+    private static readonly TimeSpan LinuxInstallTimeout = TimeSpan.FromHours(3);
 
     /// <summary>Remove partially created virtual machine: deletes only what this run created.</summary>
     public async Task RollBackAsync(OperationRecord op, CancellationToken ct = default)

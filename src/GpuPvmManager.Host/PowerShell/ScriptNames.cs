@@ -25,6 +25,7 @@ public static class ScriptNames
     public const string InstallHostDriver = "Install-HostDriver";
     public const string InstallGuestDriverDirect = "Install-GuestDriver.Direct";
     public const string GetWslLibraries = "Get-WslLibraries";
+    public const string SetVmInstallMedia = "Set-VmInstallMedia";
 
     public static IReadOnlyList<string> All { get; } =
     [
@@ -32,6 +33,6 @@ public static class ScriptNames
         DeployWindowsImage, GetWindowsEditions, SetVmResources, SetGpuPartition, RemoveGpuPartition,
         GetGpuDriverFiles, SyncGpuDriverOffline, SyncGpuDriverDirect, GetHyperVEvents, ExportDiagnostics,
         SetVmPowerState, RemoveVmArtifacts, DismountImage, SetDdaAssignment, InstallHostDriver,
-        InstallGuestDriverDirect, GetWslLibraries,
+        InstallGuestDriverDirect, GetWslLibraries, SetVmInstallMedia,
     ];
 }

@@ -160,31 +160,59 @@
                         <ui:CardControl.Header>
                             <StackPanel>
                                 <TextBlock Text="Guest operating system" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                <TextBlock Text="Linux is installed by hand from its ISO; the app sets up its GPU afterwards over SSH." Style="{StaticResource Caption}" />
+                                <TextBlock Text="The app sets up a Linux guest's GPU over SSH once Linux is installed." Style="{StaticResource Caption}" />
                             </StackPanel>
                         </ui:CardControl.Header>
                         <ComboBox ItemsSource="{Binding GuestOsChoices}" SelectedItem="{Binding SelectedGuestOs}" MinWidth="200"
                                   AutomationProperties.Name="Guest operating system" />
                     </ui:CardControl>
-                    <ui:CardControl Style="{StaticResource Card}">
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding IsLinux, Converter={StaticResource BoolToVisibility}}">
                         <ui:CardControl.Header>
-                            <TextBlock Text="Installation ISO image" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <StackPanel>
+                                <TextBlock Text="Linux distribution" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="The current release, downloaded from its publisher and checked against the published checksum." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20" Margin="0,0,8,0"
+                                             Visibility="{Binding CatalogLoading, Converter={StaticResource BoolToVisibility}}" />
+                            <ComboBox ItemsSource="{Binding LinuxChoices}" SelectedItem="{Binding SelectedLinux, Mode=TwoWay}"
+                                      DisplayMemberPath="Display" MinWidth="300" AutomationProperties.Name="Linux distribution" />
+                        </StackPanel>
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowIsoPicker, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Installation ISO image" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding LinuxIsoStatus}" TextWrapping="Wrap" MaxWidth="420" Style="{StaticResource Caption}" />
+                            </StackPanel>
                         </ui:CardControl.Header>
                         <StackPanel Orientation="Horizontal">
                             <ui:TextBox Text="{Binding IsoPath, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="ISO image path" />
                             <ui:Button Content="Browse…" Command="{Binding BrowseIsoCommand}" Margin="8,0,0,0" AutomationProperties.Name="Browse for an ISO image" />
+                            <ui:Button Content="Check ISO" Command="{Binding CheckIsoCommand}" Margin="8,0,0,0"
+                                       Visibility="{Binding IsLinux, Converter={StaticResource BoolToVisibility}}" />
                         </StackPanel>
                     </ui:CardControl>
                     <ui:CardControl Style="{StaticResource Card}" IsEnabled="{Binding AutoDeployAvailable}">
                         <ui:CardControl.Header>
                             <StackPanel>
-                                <TextBlock Text="Deploy Windows automatically" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                <TextBlock Text="Applies Windows to the new disk and copies the GPU driver before the first boot. Off: the ISO is attached for a manual install." Style="{StaticResource Caption}" />
+                                <TextBlock Text="{Binding AutoDeployTitle}" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding AutoDeployCaption}" Style="{StaticResource Caption}" />
                             </StackPanel>
                         </ui:CardControl.Header>
-                        <ui:ToggleSwitch IsChecked="{Binding AutoDeploy}" AutomationProperties.Name="Deploy Windows automatically" />
+                        <ui:ToggleSwitch IsChecked="{Binding AutoDeploy}" AutomationProperties.Name="Install the operating system automatically" />
                     </ui:CardControl>
-                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowCredentials, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowDesktopChoice, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Desktop" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Off installs a server with no graphical desktop." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:ToggleSwitch IsChecked="{Binding LinuxDesktop}" AutomationProperties.Name="Install a desktop" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowEditions, Converter={StaticResource BoolToVisibility}}">
                         <ui:CardControl.Header>
                             <TextBlock Text="Edition" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                         </ui:CardControl.Header>
@@ -199,24 +227,24 @@
                     <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowCredentials, Converter={StaticResource BoolToVisibility}}">
                         <ui:CardControl.Header>
                             <StackPanel>
-                                <TextBlock Text="Administrator name" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                <TextBlock Text="A local administrator account created during setup." Style="{StaticResource Caption}" />
+                                <TextBlock Text="Username" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding AccountCaption}" Style="{StaticResource Caption}" />
                             </StackPanel>
                         </ui:CardControl.Header>
-                        <ui:TextBox Text="{Binding AdminName, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="Administrator name" />
+                        <ui:TextBox Text="{Binding AdminName, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="Username" />
                     </ui:CardControl>
                     <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowCredentials, Converter={StaticResource BoolToVisibility}}">
                         <ui:CardControl.Header>
                             <StackPanel>
                                 <TextBlock Text="Password" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                <TextBlock Text="Not stored. It exists only in the answer file, which is deleted after setup." Style="{StaticResource Caption}" />
+                                <TextBlock Text="Not stored. The installer's answer file is deleted after setup." Style="{StaticResource Caption}" />
                             </StackPanel>
                         </ui:CardControl.Header>
                         <StackPanel>
                             <ui:PasswordBox x:Name="AdminPasswordBox" PasswordChanged="AdminPassword_Changed" MinWidth="300"
-                                            AutomationProperties.Name="Administrator password" Margin="0,0,0,8" />
+                                            AutomationProperties.Name="Password" Margin="0,0,0,8" />
                             <ui:PasswordBox x:Name="AdminPasswordConfirmBox" PasswordChanged="AdminPasswordConfirm_Changed" MinWidth="300"
-                                            PlaceholderText="Confirm password" AutomationProperties.Name="Confirm administrator password" />
+                                            PlaceholderText="Confirm password" AutomationProperties.Name="Confirm password" />
                         </StackPanel>
                     </ui:CardControl>
                 </StackPanel>
@@ -274,6 +302,8 @@
                     <ProgressBar Value="{Binding ProgressValue, Mode=OneWay}" IsIndeterminate="{Binding ProgressIndeterminate}" Maximum="100"
                                  Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}" />
                     <TextBlock Text="{Binding StepText}" TextWrapping="Wrap" Margin="0,8" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <ui:Button Content="_Connect" Command="{Binding ConnectVmCommand}" Margin="0,0,0,8"
+                               Visibility="{Binding IsInstalling, Converter={StaticResource BoolToVisibility}}" />
                     <StackPanel Orientation="Horizontal" Visibility="{Binding IsFinished, Converter={StaticResource BoolToVisibility}}">
                         <ui:Button Content="S_tart" Command="{Binding StartVmCommand}" Appearance="Primary" Margin="0,0,8,0" />
                         <ui:Button Content="_Connect" Command="{Binding ConnectVmCommand}" Margin="0,0,8,0" />

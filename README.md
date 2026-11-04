@@ -7,7 +7,8 @@ What it does beyond the original spec is in `docs/spec-changes.md`: dedicated GP
 updates handled by the app (following `AMD-Driver-on-Windows-Server-2025.md`, with the person turning Secure Boot
 off and on in the firmware), Linux guests over SSH, and Remote Codec–style walkthroughs.
 
-The app downloads from amd.com, nvidia.com, github.com (Microsoft's WSL and WSL2-Linux-Kernel) and 7-zip.org.
+The app downloads from amd.com, nvidia.com, github.com (Microsoft's WSL and WSL2-Linux-Kernel), 7-zip.org, and each Linux
+distribution's own servers (Ubuntu, Debian, Fedora, openSUSE). New virtual machines install Windows or Linux with no prompts.
 Intel's site blocks automated downloads; the app takes an Intel package the person downloads.
 
 ## Layout
