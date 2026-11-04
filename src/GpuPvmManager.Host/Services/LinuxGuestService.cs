@@ -1,0 +1,343 @@
+using System.Text;
+using GpuPvmManager.Core.Drivers;
+using GpuPvmManager.Core.Models;
+using GpuPvmManager.Core.Operations;
+using GpuPvmManager.Core.Scripting;
+using GpuPvmManager.Host.Dto;
+using GpuPvmManager.Host.PowerShell;
+using Microsoft.Extensions.Logging;
+using Renci.SshNet;
+
+namespace GpuPvmManager.Host.Services;
+
+public sealed record LinuxGpuStatus(bool Working, string Message, string Detail);
+
+/// <summary>
+/// Linux guests over SSH (password from the native credential prompt; sudo uses the same password). Partitioned
+/// GPUs: dxgkrnl as a DKMS module from Microsoft's kernel tree, the WSL D3D12/DXCore libraries in /usr/lib/wsl/lib
+/// and the host driver store in /usr/lib/wsl/drivers. Dedicated GPUs: the distro's driver stack, or NVIDIA's .run.
+/// SSH is guest work, not Hyper-V work, so it doesn't go through PowerShellRunner (spec-changes: Linux guests).
+/// </summary>
+public sealed class LinuxGuestService(
+    PowerShellRunner runner,
+    OperationJournal journal,
+    DownloadService downloads,
+    VendorDriverService vendors,
+    ManifestStore manifests,
+    GuestProfileStore profiles,
+    DriverSyncService drivers,
+    ILogger<LinuxGuestService> log)
+{
+    private const string Staging = "/tmp/gpupvm";
+
+    private sealed class Session(SshClient ssh, SftpClient sftp, string password) : IDisposable
+    {
+        public SshClient Ssh { get; } = ssh;
+        public SftpClient Sftp { get; } = sftp;
+        public string Password { get; } = password;
+
+        public void Dispose()
+        {
+            Sftp.Dispose();
+            Ssh.Dispose();
+        }
+    }
+
+    private static async Task<Session> ConnectAsync(string address, int port, GuestCredential credential, CancellationToken ct)
+    {
+        var info = new ConnectionInfo(address, port, credential.UserName, new PasswordAuthenticationMethod(credential.UserName, credential.Password))
+        {
+            Timeout = TimeSpan.FromSeconds(20),
+        };
+        var ssh = new SshClient(info);
+        var sftp = new SftpClient(info);
+        await ssh.ConnectAsync(ct).ConfigureAwait(false);
+        await sftp.ConnectAsync(ct).ConfigureAwait(false);
+        return new Session(ssh, sftp, credential.Password);
+    }
+
+    /// <summary>Runs a command as the user; throws with its stderr on a non-zero exit.</summary>
+    private static async Task<string> RunAsync(Session s, string command, CancellationToken ct)
+    {
+        using var cmd = s.Ssh.CreateCommand(command);
+        cmd.CommandTimeout = TimeSpan.FromMinutes(30);
+        await cmd.ExecuteAsync(ct).ConfigureAwait(false);
+        if (cmd.ExitStatus is not 0)
+            throw new InvalidOperationException($"`{Shorten(command)}` failed ({cmd.ExitStatus}): {Last(cmd.Error)}");
+        return cmd.Result;
+    }
+
+    /// <summary>Runs a command as root through sudo -S, passing the password on stdin (never on a command line).</summary>
+    private static async Task<string> SudoAsync(Session s, string command, CancellationToken ct)
+    {
+        var quoted = "'" + command.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+        using var cmd = s.Ssh.CreateCommand($"sudo -S -p '' bash -c {quoted}");
+        cmd.CommandTimeout = TimeSpan.FromMinutes(60);
+        var run = cmd.ExecuteAsync(ct);
+        await using (var stdin = cmd.CreateInputStream())
+        {
+            var pw = Encoding.UTF8.GetBytes(s.Password + "\n");
+            await stdin.WriteAsync(pw, ct).ConfigureAwait(false);
+            Array.Clear(pw);
+        }
+        await run.ConfigureAwait(false);
+        if (cmd.ExitStatus is not 0)
+            throw new InvalidOperationException($"`sudo {Shorten(command)}` failed ({cmd.ExitStatus}): {Last(cmd.Error)}");
+        return cmd.Result;
+    }
+
+    private static string Shorten(string c) => c.Length <= 80 ? c : c[..77] + "...";
+    private static string Last(string s) => string.Join(" ", s.Split('\n', StringSplitOptions.RemoveEmptyEntries).TakeLast(3)).Trim();
+
+    private static void Upload(Session s, string remotePath, byte[] content)
+    {
+        EnsureRemoteDir(s, remotePath[..remotePath.LastIndexOf('/')]);
+        using var ms = new MemoryStream(content);
+        s.Sftp.UploadFile(ms, remotePath, canOverride: true);
+    }
+
+    private static void UploadFile(Session s, string localPath, string remotePath)
+    {
+        EnsureRemoteDir(s, remotePath[..remotePath.LastIndexOf('/')]);
+        using var fs = File.OpenRead(localPath);
+        s.Sftp.UploadFile(fs, remotePath, canOverride: true);
+    }
+
+    private static void EnsureRemoteDir(Session s, string dir)
+    {
+        var path = "";
+        foreach (var part in dir.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            path += "/" + part;
+            if (!s.Sftp.Exists(path)) s.Sftp.CreateDirectory(path);
+        }
+    }
+
+    public async Task<LinuxGuestInfo> DetectAsync(string address, int port, GuestCredential credential, CancellationToken ct = default)
+    {
+        using var s = await ConnectAsync(address, port, credential, ct).ConfigureAwait(false);
+        return await DetectAsync(s, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<LinuxGuestInfo> DetectAsync(Session s, CancellationToken ct)
+    {
+        var osRelease = await RunAsync(s, "cat /etc/os-release", ct).ConfigureAwait(false);
+        var uname = await RunAsync(s, "uname -r", ct).ConfigureAwait(false);
+        return LinuxGuestInfo.Parse(osRelease, uname);
+    }
+
+    /// <summary>
+    /// Full GPU-P setup in a running Linux guest: packages, dxgkrnl (DKMS), the WSL libraries and the host driver store.
+    /// </summary>
+    public async Task<LinuxGpuStatus> SetupPartitionedAsync(VmInfo vm, PartitionableGpu gpu, string address, int port, GuestCredential credential,
+        IProgress<OperationProgress>? progress = null, CancellationToken ct = default)
+    {
+        var op = journal.Begin(OperationKinds.GuestDriver, $"Set up {gpu.FriendlyName} in {vm.Name} (Linux)", vm.Id, vm.Name,
+            [("connect", "Connect over SSH"), ("packages", "Install build tools and Mesa"), ("dxgkrnl", "Build and load dxgkrnl"),
+             ("libraries", "Install the D3D12 libraries"), ("drivers", "Copy the host driver"), ("verify", "Check the GPU")]);
+        void Report(string step, int pct, string text) => progress?.Report(new OperationProgress(op, step,
+            op.Steps.FindIndex(x => x.Name == step) + 1, op.Steps.Count, pct, text));
+        try
+        {
+            using var s = await journal.RunStepAsync(op, "connect", () => ConnectAsync(address, port, credential, ct)).ConfigureAwait(false);
+            var guest = await DetectAsync(s, ct).ConfigureAwait(false);
+            if (guest.Family == LinuxFamily.Unknown)
+                throw new InvalidOperationException($"{guest.PrettyName} isn't a distribution the app can set up (Debian/Ubuntu, Fedora/RHEL, Arch, openSUSE).");
+            if (guest.KernelVersion is not { } kernel)
+                throw new InvalidOperationException($"Can't read the kernel version from \"{guest.KernelRelease}\".");
+
+            await journal.RunStepAsync(op, "packages", async () =>
+            {
+                Report("packages", 10, $"Installing packages on {guest.PrettyName}");
+                await SudoAsync(s, LinuxGuestPlan.InstallBuildAndMesa(guest.Family), ct).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+
+            var branch = await journal.RunStepAsync(op, "dxgkrnl", async () =>
+            {
+                var branches = LinuxGuestPlan.ParseBranchNames(await downloads.GetStringAsync(LinuxGuestPlan.BranchesUrl, ct: ct).ConfigureAwait(false));
+                var b = LinuxGuestPlan.DxgkrnlBranch(branches, kernel)
+                        ?? throw new InvalidOperationException($"No dxgkrnl source matches kernel {guest.KernelRelease}.");
+                var version = b.Replace("linux-msft-wsl-", "", StringComparison.Ordinal).Replace(".y", "", StringComparison.Ordinal);
+                var src = $"{Staging}/dxgkrnl-{version}";
+                await RunAsync(s, $"rm -rf {src}", ct).ConfigureAwait(false);
+                var n = 0;
+                foreach (var file in LinuxGuestPlan.DxgkrnlSourceFiles)
+                {
+                    n++;
+                    Report("dxgkrnl", 5 + 40 * n / LinuxGuestPlan.DxgkrnlSourceFiles.Length, $"Fetching {Path.GetFileName(file)} from {b}");
+                    var text = await downloads.GetStringAsync(LinuxGuestPlan.RawSourceUrl(b, file), ct: ct).ConfigureAwait(false);
+                    var target = file.StartsWith("include/", StringComparison.Ordinal) ? $"{src}/{file}" : $"{src}/{Path.GetFileName(file)}";
+                    Upload(s, target, Encoding.UTF8.GetBytes(text));
+                }
+                Upload(s, $"{src}/dkms.conf", Encoding.UTF8.GetBytes(LinuxGuestPlan.DkmsConf(version)));
+                Report("dxgkrnl", 60, "Building dxgkrnl (DKMS)");
+                var name = LinuxGuestPlan.DkmsName;
+                await SudoAsync(s,
+                    $"set -e; dkms remove {name}/{version} --all >/dev/null 2>&1 || true; rm -rf /usr/src/{name}-{version}; " +
+                    $"cp -r {src} /usr/src/{name}-{version}; dkms add {name}/{version}; dkms build {name}/{version}; dkms install --force {name}/{version}; " +
+                    $"echo {name} > /etc/modules-load.d/{name}.conf; modprobe {name}", ct).ConfigureAwait(false);
+                return b;
+            }).ConfigureAwait(false);
+
+            var wslVersion = await journal.RunStepAsync(op, "libraries", async () =>
+            {
+                var release = LinuxGuestPlan.WslMsi(await downloads.GetStringAsync(LinuxGuestPlan.WslLatestReleaseUrl, ct: ct).ConfigureAwait(false))
+                              ?? throw new InvalidOperationException("The latest WSL release has no x64 MSI.");
+                var msi = await downloads.DownloadAsync(release.Url, $"wsl-{release.Version}-x64.msi", null,
+                    new SyncProgress<DownloadProgress>(p => Report("libraries", p.Percent / 2, $"Downloading WSL {release.Version}: {p.Received / 1048576} MB")), ct).ConfigureAwait(false);
+                var libs = await runner.RunAsync<WslLibrariesDto>(ScriptNames.GetWslLibraries, new
+                {
+                    msiPath = msi,
+                    destination = Path.Combine(Path.GetDirectoryName(msi)!, $"wsl-{release.Version}"),
+                }, ScriptAccess.Write, ct: ct).ConfigureAwait(false);
+                foreach (var (fileName, local) in libs.Libraries)
+                {
+                    Report("libraries", 60, $"Copying {fileName}");
+                    UploadFile(s, local, $"{Staging}/lib/{fileName}");
+                }
+                await SudoAsync(s,
+                    $"set -e; mkdir -p {LinuxGuestPlan.WslLibDir}; cp {Staging}/lib/*.so {LinuxGuestPlan.WslLibDir}/; chmod 755 {LinuxGuestPlan.WslLibDir}/*.so; " +
+                    $"echo {LinuxGuestPlan.WslLibDir} > /etc/ld.so.conf.d/ld.wsl.conf; ldconfig", ct).ConfigureAwait(false);
+                return release.Version;
+            }).ConfigureAwait(false);
+
+            await journal.RunStepAsync(op, "drivers", () => SyncDriverStoreAsync(s, vm, gpu,
+                new SyncProgress<ScriptProgress>(p => Report("drivers", p.Percent, p.Text)), ct)).ConfigureAwait(false);
+
+            var status = await journal.RunStepAsync(op, "verify", () => VerifyPartitionedAsync(s, ct)).ConfigureAwait(false);
+            profiles.Update(vm.Id, p => p with { DxgkrnlBranch = branch, WslVersion = wslVersion });
+            journal.Complete(op, OperationState.Succeeded);
+            return status;
+        }
+        catch (Exception ex)
+        {
+            log.LogError(ex, "Linux GPU setup failed for {Vm}", vm.Name);
+            journal.Complete(op, ex is OperationCanceledException ? OperationState.Cancelled : OperationState.Failed, ex.Message);
+            throw;
+        }
+    }
+
+    /// <summary>After a host driver update: copy the new driver store into the Linux guest.</summary>
+    public async Task<DriverSyncResult> SyncDriversAsync(VmInfo vm, PartitionableGpu gpu, string address, int port, GuestCredential credential,
+        IProgress<OperationProgress>? progress = null, CancellationToken ct = default)
+    {
+        var op = journal.Begin(OperationKinds.DriverSync, $"Sync drivers to {vm.Name} (Linux)", vm.Id, vm.Name, [("copy", "Copy the host driver over SSH")]);
+        try
+        {
+            using var s = await ConnectAsync(address, port, credential, ct).ConfigureAwait(false);
+            var manifest = await journal.RunStepAsync(op, "copy", () => SyncDriverStoreAsync(s, vm, gpu,
+                new SyncProgress<ScriptProgress>(p => progress?.Report(new OperationProgress(op, "copy", 1, 1, p.Percent, p.Text))), ct)).ConfigureAwait(false);
+            journal.Complete(op, OperationState.Succeeded);
+            return new DriverSyncResult(manifest, RestartRequired: true, PendingRebootFiles: 0);
+        }
+        catch (Exception ex)
+        {
+            journal.Complete(op, ex is OperationCanceledException ? OperationState.Cancelled : OperationState.Failed, ex.Message);
+            throw;
+        }
+    }
+
+    private async Task<DriverManifest> SyncDriverStoreAsync(Session s, VmInfo vm, PartitionableGpu gpu, IProgress<ScriptProgress> progress, CancellationToken ct)
+    {
+        var files = await drivers.EnumerateAsync(gpu, ct: ct).ConfigureAwait(false);
+        var previous = manifests.ReadMirror(vm.Id);
+        var manifest = DriverSyncService.BuildManifest(gpu, files, "ssh") with { LooseFiles = [] };
+        var n = 0;
+        foreach (var repo in files.RepoFolders)
+        {
+            n++;
+            var hostFiles = Directory.EnumerateFiles(repo.HostPath, "*", SearchOption.AllDirectories)
+                .Where(f => !f.EndsWith(".log", StringComparison.OrdinalIgnoreCase)).ToList();   // AMD keeps its logs open
+            var i = 0;
+            foreach (var f in hostFiles)
+            {
+                i++;
+                if (i % 20 == 0) progress.Report(new ScriptProgress(5 + 80 * n / Math.Max(1, files.RepoFolders.Length), $"Copying {repo.Name}: {i} of {hostFiles.Count}"));
+                var rel = Path.GetRelativePath(repo.HostPath, f).Replace('\\', '/');
+                UploadFile(s, $"{Staging}/drivers/{repo.Name}/{rel}", f);
+            }
+        }
+        var diff = ManifestDiff.Compute(previous, manifest.RepoFolders, []);
+        var removals = string.Join(" ", diff.RemovedRepoFolders.Where(r => !r.Contains('/') && r != "." && r != "..")
+            .Select(r => $"'{LinuxGuestPlan.WslDriversDir}/{r}'"));
+        Upload(s, $"{Staging}/GpuPvmManager.json", Encoding.UTF8.GetBytes(manifest.ToJson()));
+        progress.Report(new ScriptProgress(90, "Installing the driver files"));
+        await SudoAsync(s,
+            $"set -e; mkdir -p {LinuxGuestPlan.WslDriversDir}; " +
+            (removals.Length > 0 ? $"rm -rf {removals}; " : "") +
+            $"cp -r {Staging}/drivers/. {LinuxGuestPlan.WslDriversDir}/; cp {Staging}/GpuPvmManager.json {LinuxGuestPlan.WslDriversDir}/; " +
+            $"chmod -R a+rX {LinuxGuestPlan.WslDriversDir}; rm -rf {Staging}/drivers", ct).ConfigureAwait(false);
+        manifests.WriteMirror(vm.Id, manifest);
+        return manifest;
+    }
+
+    private static async Task<LinuxGpuStatus> VerifyPartitionedAsync(Session s, CancellationToken ct)
+    {
+        var out1 = await RunAsync(s,
+            "if [ -e /dev/dxg ]; then echo DXG=yes; else echo DXG=no; fi; lsmod | grep -c '^dxgkrnl' || true; ls /usr/lib/wsl/lib 2>/dev/null | tr '\\n' ' '",
+            ct).ConfigureAwait(false);
+        var ok = out1.Contains("DXG=yes", StringComparison.Ordinal);
+        return ok
+            ? new LinuxGpuStatus(true, "GPU working: /dev/dxg is present and dxgkrnl is loaded.", out1.Trim())
+            : new LinuxGpuStatus(false, "/dev/dxg isn't present. Restart the virtual machine; if it's still missing, dxgkrnl didn't load.", out1.Trim());
+    }
+
+    /// <summary>Checks a Linux guest's GPU over SSH: dxgkrnl for a partitioned GPU, the kernel driver for a dedicated one.</summary>
+    public async Task<LinuxGpuStatus> VerifyAsync(VmInfo vm, string address, int port, GuestCredential credential, CancellationToken ct = default)
+    {
+        using var s = await ConnectAsync(address, port, credential, ct).ConfigureAwait(false);
+        if (vm.Gpu is not null) return await VerifyPartitionedAsync(s, ct).ConfigureAwait(false);
+        var out1 = await RunAsync(s, "lspci -k 2>/dev/null | grep -A3 -Ei 'vga|3d|display' || true", ct).ConfigureAwait(false);
+        var driver = out1.Split('\n').FirstOrDefault(l => l.Contains("Kernel driver in use", StringComparison.Ordinal))?.Split(':').Last().Trim();
+        return driver is { Length: > 0 }
+            ? new LinuxGpuStatus(true, $"GPU working: kernel driver {driver}.", out1.Trim())
+            : new LinuxGpuStatus(false, "No kernel driver is bound to the GPU.", out1.Trim());
+    }
+
+    /// <summary>
+    /// Dedicated GPU in a Linux guest: AMD and Intel use the in-kernel driver with the distro's firmware and Mesa;
+    /// NVIDIA's latest Linux driver (.run) is downloaded and installed with DKMS.
+    /// </summary>
+    public async Task<LinuxGpuStatus> SetupDedicatedAsync(VmInfo vm, DisplayAdapter adapter, string address, int port, GuestCredential credential,
+        IProgress<OperationProgress>? progress = null, CancellationToken ct = default)
+    {
+        var op = journal.Begin(OperationKinds.GuestDriver, $"Install the {adapter.FriendlyName} driver in {vm.Name} (Linux)", vm.Id, vm.Name,
+            [("connect", "Connect over SSH"), ("install", "Install the driver"), ("verify", "Check the GPU")]);
+        void Report(string step, int pct, string text) => progress?.Report(new OperationProgress(op, step,
+            op.Steps.FindIndex(x => x.Name == step) + 1, op.Steps.Count, pct, text));
+        try
+        {
+            using var s = await journal.RunStepAsync(op, "connect", () => ConnectAsync(address, port, credential, ct)).ConfigureAwait(false);
+            var guest = await DetectAsync(s, ct).ConfigureAwait(false);
+            await journal.RunStepAsync(op, "install", async () =>
+            {
+                if (adapter.Vendor == GpuVendor.Nvidia)
+                {
+                    var release = await vendors.NvidiaLinuxAsync(adapter, ct).ConfigureAwait(false)
+                                  ?? throw new InvalidOperationException($"NVIDIA lists no Linux driver for {adapter.FriendlyName}.");
+                    var run = await downloads.DownloadAsync(release.DownloadUrl, release.FileName, null,
+                        new SyncProgress<DownloadProgress>(p => Report("install", p.Percent / 2, $"Downloading NVIDIA {release.Version}")), ct).ConfigureAwait(false);
+                    await SudoAsync(s, LinuxGuestPlan.InstallBuildAndMesa(guest.Family), ct).ConfigureAwait(false);
+                    Report("install", 60, $"Uploading NVIDIA {release.Version}");
+                    UploadFile(s, run, $"{Staging}/{release.FileName}");
+                    Report("install", 70, $"Installing NVIDIA {release.Version}");
+                    await SudoAsync(s, $"sh {Staging}/{release.FileName} --silent --dkms --disable-nouveau", ct).ConfigureAwait(false);
+                    profiles.Update(vm.Id, p => p with { GuestVendorDriver = release.Version });
+                }
+                else
+                {
+                    Report("install", 20, $"Installing firmware and Mesa on {guest.PrettyName}");
+                    await SudoAsync(s, LinuxGuestPlan.InstallDedicatedMesa(guest.Family), ct).ConfigureAwait(false);
+                }
+            }).ConfigureAwait(false);
+            var status = await journal.RunStepAsync(op, "verify", () => VerifyAsync(vm with { Gpu = null }, address, port, credential, ct)).ConfigureAwait(false);
+            journal.Complete(op, OperationState.Succeeded);
+            return status;
+        }
+        catch (Exception ex)
+        {
+            journal.Complete(op, ex is OperationCanceledException ? OperationState.Cancelled : OperationState.Failed, ex.Message);
+            throw;
+        }
+    }
+}

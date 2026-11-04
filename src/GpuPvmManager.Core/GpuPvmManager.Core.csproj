@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Pure logic: records, rules R1-R12, validation, allocation math, event table.
+       No Windows dependency, so it builds and tests headless on any OS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>GpuPvmManager.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Events\KnownEvents.json" LogicalName="GpuPvmManager.Core.KnownEvents.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="GpuPvmManager.Core.Tests" />
+  </ItemGroup>
+
+</Project>

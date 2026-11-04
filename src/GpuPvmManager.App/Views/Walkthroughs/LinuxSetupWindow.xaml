@@ -1,0 +1,89 @@
+<local:WalkthroughWindow
+    x:Class="GpuPvmManager.App.Views.Walkthroughs.LinuxSetupWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:local="clr-namespace:GpuPvmManager.App.Views.Walkthroughs"
+    xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    Title="{Binding WindowTitle}">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Title="{Binding WindowTitle}" ShowMinimize="False" ShowMaximize="False" />
+
+        <Grid Grid.Row="1" Margin="28,0,28,0">
+            <!-- 0. What happens -->
+            <StackPanel Visibility="{Binding IsPage0, Converter={StaticResource BoolToVisibility}}">
+                <ui:SymbolIcon Symbol="Code24" FontSize="48" HorizontalAlignment="Center" Margin="0,8,0,0"
+                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                <TextBlock Style="{StaticResource WalkTitle}">
+                    <Run Text="{Binding GpuName, Mode=OneWay}" /><Run Text=" in " /><Run Text="{Binding VmName, Mode=OneWay}" />
+                </TextBlock>
+                <TextBlock Text="Linux uses a shared GPU the way WSL does. The app sets up each part over SSH; you sign in once."
+                           Style="{StaticResource WalkBody}" />
+                <controls:CardRow Margin="0,0,0,12">
+                    <controls:InfoCard Symbol="Box24" Tone="Accent" Title="The dxgkrnl driver"
+                                       Detail="Built from Microsoft's kernel source for this guest's kernel, and loaded at every start." />
+                    <controls:InfoCard Symbol="Apps24" Tone="Success" Title="Direct3D 12 for Linux"
+                                       Detail="Microsoft's D3D12 libraries from the latest WSL release, plus Mesa from the distribution." />
+                </controls:CardRow>
+                <controls:CardRow>
+                    <controls:InfoCard Symbol="Board24" Tone="Attention" Title="The host's GPU driver"
+                                       Detail="Copied into /usr/lib/wsl/drivers, and copied again whenever the host driver changes." />
+                    <controls:InfoCard Symbol="Key24" Tone="Neutral" Title="Needs sudo"
+                                       Detail="Sign in with a user who can use sudo. The password is used for this setup and not stored unless you choose." />
+                </controls:CardRow>
+            </StackPanel>
+
+            <!-- 1. Connect -->
+            <StackPanel Visibility="{Binding IsPage1, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="Connect to the guest" Style="{StaticResource WalkTitle}" />
+                <TextBlock Text="The virtual machine is started if it's off. You enter its address and sign in with Windows' own prompt."
+                           Style="{StaticResource WalkBody}" />
+                <ui:Button Content="Connect…" Appearance="Primary" Command="{Binding ConnectCommand}" HorizontalAlignment="Center"
+                           IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
+                           Visibility="{Binding Connected, Converter={StaticResource InverseBoolToVisibility}}" />
+                <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20" Margin="0,12,0,0"
+                                 Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0"
+                            Visibility="{Binding Connected, Converter={StaticResource BoolToVisibility}}">
+                    <ui:SymbolIcon Symbol="CheckmarkCircle24" FontSize="20" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Margin="0,0,8,0" />
+                    <TextBlock Text="{Binding GuestLine}" Style="{StaticResource WalkSuccess}" />
+                </StackPanel>
+                <TextBlock Style="{StaticResource WalkCaption}" Visibility="{Binding Address, Converter={StaticResource TextToVisibility}}">
+                    <Run Text="Address: " /><Run Text="{Binding Address, Mode=OneWay}" />
+                </TextBlock>
+                <controls:ErrorBar Error="{Binding Error}" Margin="0,12,0,0" />
+            </StackPanel>
+
+            <!-- 2. Progress -->
+            <StackPanel Visibility="{Binding IsPage2, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="Setting up the GPU" Style="{StaticResource WalkTitle}" />
+                <TextBlock Text="{Binding GuestLine}" Style="{StaticResource WalkBody}" />
+                <ItemsControl ItemsSource="{Binding Steps}" Focusable="False" Margin="80,0,80,8" />
+                <TextBlock Text="{Binding ProgressText}" Style="{StaticResource WalkCaption}" />
+                <controls:ErrorBar Error="{Binding Error}" Margin="0,8,0,0" />
+                <ui:Button Content="Back" Command="{Binding BackToConnectCommand}" HorizontalAlignment="Center" Margin="0,8,0,0"
+                           Visibility="{Binding Error, Converter={StaticResource NotNullToVisibility}}" />
+            </StackPanel>
+
+            <!-- 3. Done -->
+            <StackPanel VerticalAlignment="Center" Visibility="{Binding IsPage3, Converter={StaticResource BoolToVisibility}}">
+                <ui:SymbolIcon Symbol="CheckmarkCircle24" FontSize="56" HorizontalAlignment="Center" Foreground="{DynamicResource SystemFillColorSuccessBrush}"
+                               Visibility="{Binding Working, Converter={StaticResource BoolToVisibility}}" />
+                <ui:SymbolIcon Symbol="ArrowRepeatAll24" FontSize="56" HorizontalAlignment="Center" Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                               Visibility="{Binding Working, Converter={StaticResource InverseBoolToVisibility}}" />
+                <TextBlock Text="{Binding ResultTitle}" Style="{StaticResource WalkTitle}" Margin="0,16,0,8" />
+                <TextBlock Text="{Binding ResultDetail}" Style="{StaticResource WalkBody}" MaxWidth="460" />
+            </StackPanel>
+        </Grid>
+
+        <controls:WalkthroughFooter Grid.Row="2" Margin="28,0,28,28" />
+        <ui:ContentDialogHost x:Name="DialogHost" Grid.RowSpan="3" />
+    </Grid>
+</local:WalkthroughWindow>

@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "key": "vmms-34508-policy",
+      "log": "VMMS",
+      "id": 34508,
+      "patterns": [ "not compliant with currently set group policy" ],
+      "cause": "Windows Server blocks this GPU for partitioning",
+      "fix": "Set RequireSecureDeviceAssignment and RequireSupportedDeviceAssignment to 0 and restart the Hyper-V Virtual Machine Management service. Running virtual machines aren't affected.",
+      "fixAction": "ApplyDevicePolicy",
+      "paired": false
+    },
+    {
+      "key": "worker-12006-reserve",
+      "log": "Worker",
+      "id": 12006,
+      "patterns": [ "GPU Partition", "Failed to finish reserving resources" ],
+      "matchAll": true,
+      "cause": "The GPU partition couldn't be reserved",
+      "fix": "No group policy refusal (VMMS 34508) was logged. Check that High MMIO space meets the GPU's requirement and that the GPU isn't over-committed across virtual machines.",
+      "fixAction": "CheckMmioAndAllocation",
+      "paired": false
+    },
+    {
+      "key": "cmdlet-execution-policy",
+      "log": "Cmdlet",
+      "patterns": [ "running scripts is disabled", "execution policy" ],
+      "cause": "Internal error: PowerShell execution policy blocked a script",
+      "fix": "This shouldn't happen because scripts run with -ExecutionPolicy Bypass. Export diagnostics and report it.",
+      "fixAction": null,
+      "paired": false
+    },
+    {
+      "key": "cmdlet-mount-in-use",
+      "log": "Cmdlet",
+      "patterns": [ "being used by another process", "is already mounted", "0x80070020" ],
+      "cause": "The virtual hard disk is in use",
+      "fix": "Turn off the virtual machine, or dismount the disk where it's mounted, then try again.",
+      "fixAction": "TurnOffOrDismount",
+      "paired": false
+    },
+    {
+      "key": "worker-12030-start",
+      "log": "Worker",
+      "id": 12030,
+      "patterns": [ "failed to start" ],
+      "cause": "The virtual machine failed to start",
+      "fix": "See the paired event in Details for the specific cause.",
+      "fixAction": null,
+      "paired": true
+    }
+  ]
+}

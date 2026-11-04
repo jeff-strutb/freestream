@@ -1,0 +1,94 @@
+<local:WalkthroughWindow
+    x:Class="GpuPvmManager.App.Views.Walkthroughs.FirstRunWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:local="clr-namespace:GpuPvmManager.App.Views.Walkthroughs"
+    xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    xmlns:wt="clr-namespace:GpuPvmManager.App.ViewModels.Walkthroughs"
+    Title="{Binding WindowTitle}">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Title="GPU-P VM Manager" ShowMinimize="False" ShowMaximize="False" />
+
+        <Grid Grid.Row="1" Margin="28,0,28,0">
+            <!-- 0. Welcome -->
+            <StackPanel Visibility="{Binding IsPage0, Converter={StaticResource BoolToVisibility}}">
+                <ui:SymbolIcon Symbol="DeveloperBoard24" FontSize="56" HorizontalAlignment="Center" Margin="0,8,0,0"
+                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                <TextBlock Text="Welcome to GPU-P VM Manager" Style="{StaticResource WalkTitle}" />
+                <TextBlock Text="Run games and GPU work in Hyper-V virtual machines on this PC. Here's what each part does."
+                           Style="{StaticResource WalkBody}" />
+                <controls:CardRow Margin="0,0,0,12">
+                    <controls:InfoCard Symbol="Board24" Tone="Accent" Title="Share a GPU"
+                                       Detail="Give several virtual machines a slice of one GPU, with the host still using it." />
+                    <controls:InfoCard Symbol="Desktop24" Tone="Critical" Title="Dedicate a GPU"
+                                       Detail="Hand one virtual machine the whole card, with its own driver (Windows Server)." />
+                </controls:CardRow>
+                <controls:CardRow>
+                    <controls:InfoCard Symbol="ArrowSync24" Tone="Success" Title="Drivers kept in step"
+                                       Detail="Updates the host driver for you and copies it into every virtual machine that shares the GPU." />
+                    <controls:InfoCard Symbol="Apps24" Tone="Attention" Title="Windows and Linux"
+                                       Detail="Windows guests are set up over PowerShell Direct, Linux guests over SSH." />
+                </controls:CardRow>
+            </StackPanel>
+
+            <!-- 1. This host -->
+            <StackPanel Visibility="{Binding IsPage1, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="Get this PC ready" Style="{StaticResource WalkTitle}" />
+                <TextBlock Text="Each item ticks itself off when it's ready. Fix the rest now or later from the Host page."
+                           Style="{StaticResource WalkBody}" />
+                <ItemsControl ItemsSource="{Binding Checks}" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type wt:HostCheck}">
+                            <Border CornerRadius="8" BorderThickness="1" Padding="16" Margin="0,0,0,8"
+                                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ui:SymbolIcon x:Name="Icon" Symbol="CheckmarkCircle24" FontSize="22" Width="30" VerticalAlignment="Top"
+                                                   Foreground="{DynamicResource SystemFillColorSuccessBrush}" />
+                                    <StackPanel Grid.Column="1" Margin="12,0">
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                        <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,4,0,0" />
+                                    </StackPanel>
+                                    <ui:Button Grid.Column="2" Content="{Binding FixLabel}" Appearance="Primary" VerticalAlignment="Center"
+                                               Command="{Binding DataContext.FixCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                               CommandParameter="{Binding}"
+                                               Visibility="{Binding HasFix, Converter={StaticResource BoolToVisibility}}" />
+                                </Grid>
+                            </Border>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding Ok}" Value="False">
+                                    <Setter TargetName="Icon" Property="Symbol" Value="Warning24" />
+                                    <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <controls:ErrorBar Error="{Binding Error}" />
+            </StackPanel>
+
+            <!-- 2. Done -->
+            <StackPanel VerticalAlignment="Center" Visibility="{Binding IsPage2, Converter={StaticResource BoolToVisibility}}">
+                <ui:SymbolIcon Symbol="CheckmarkCircle24" FontSize="56" HorizontalAlignment="Center" Foreground="{DynamicResource SystemFillColorSuccessBrush}" />
+                <TextBlock Text="You're all set" Style="{StaticResource WalkTitle}" Margin="0,16,0,8" />
+                <TextBlock Text="Create a virtual machine from the Virtual machines page, or give an existing one a GPU from its page."
+                           Style="{StaticResource WalkBody}" MaxWidth="460" />
+            </StackPanel>
+        </Grid>
+
+        <controls:WalkthroughFooter Grid.Row="2" Margin="28,0,28,28" />
+        <ui:ContentDialogHost x:Name="DialogHost" Grid.RowSpan="3" />
+    </Grid>
+</local:WalkthroughWindow>

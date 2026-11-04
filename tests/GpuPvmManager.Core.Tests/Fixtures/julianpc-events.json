@@ -1,0 +1,23 @@
+[
+  {
+    "logName": "Microsoft-Windows-Hyper-V-Worker-Admin",
+    "id": 12030,
+    "level": 2,
+    "timeCreated": "2026-10-28T21:14:07.412+00:00",
+    "message": "'JulianPC' failed to start. (Virtual machine ID 5B0E0C4E-7C61-4E0B-9E0A-1E2B3C4D5E6F)"
+  },
+  {
+    "logName": "Microsoft-Windows-Hyper-V-Worker-Admin",
+    "id": 12006,
+    "level": 2,
+    "timeCreated": "2026-10-28T21:14:07.398+00:00",
+    "message": "'JulianPC' GPU Partition (Instance ID 7E3A1B2C-0000-0000-0000-000000000000): Failed to finish reserving resources: Insufficient system resources exist to complete the requested service. (0x800705AA). (Virtual machine ID 5B0E0C4E-7C61-4E0B-9E0A-1E2B3C4D5E6F)"
+  },
+  {
+    "logName": "Microsoft-Windows-Hyper-V-VMMS-Admin",
+    "id": 34508,
+    "level": 2,
+    "timeCreated": "2026-10-28T21:14:07.391+00:00",
+    "message": "The device PCIP\\VEN_1002&DEV_744C&SUBSYS_471E1DA2&REV_C8\\6&3A2260D7&0&00000008 is not compliant with currently set group policy and cannot be assigned to virtual machine 'JulianPC'."
+  }
+]

@@ -1,0 +1,18 @@
+<UserControl
+    x:Class="GpuPvmManager.App.Controls.ErrorBar"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+
+    <!-- Translated cause as the title, the fix as the message, raw event text under Details. -->
+    <ui:InfoBar x:Name="Bar" IsClosable="True" IsOpen="False" Margin="0,4">
+        <StackPanel Margin="0,0,0,8">
+            <ui:Button x:Name="FixButton" Content="_Fix" Appearance="Primary" Visibility="Collapsed" Click="Fix_Click"
+                       HorizontalAlignment="Left" AutomationProperties.Name="Fix this problem" Margin="0,0,0,8" />
+            <Expander x:Name="DetailsExpander" Header="Details" Visibility="Collapsed" AutomationProperties.Name="Error details">
+                <TextBox x:Name="DetailsText" Style="{StaticResource Mono}" MaxHeight="240"
+                         VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Error details text" />
+            </Expander>
+        </StackPanel>
+    </ui:InfoBar>
+</UserControl>

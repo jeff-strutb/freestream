@@ -1,0 +1,303 @@
+<Page
+    x:Class="GpuPvmManager.App.Views.NewVmPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+    xmlns:validation="clr-namespace:GpuPvmManager.Core.Validation;assembly=GpuPvmManager.Core"
+    xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    Title="New virtual machine">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="{StaticResource PagePadding}" MaxWidth="1000">
+                <TextBlock Text="New virtual machine" Style="{StaticResource PageTitle}" />
+                <TextBlock Text="{Binding StepHeader}" Style="{StaticResource Caption}"
+                           Visibility="{Binding IsInput, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding StepTitle}" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,12"
+                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                           Visibility="{Binding IsInput, Converter={StaticResource BoolToVisibility}}" />
+
+                <ui:ProgressRing IsIndeterminate="True" HorizontalAlignment="Left" Width="32" Height="32"
+                                 Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Loading" />
+                <controls:ErrorBar Error="{Binding Error}" />
+
+                <!-- 1. Name and location -->
+                <StackPanel Visibility="{Binding Step1, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Name" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Unique on this host and valid as a folder name." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="Virtual machine name" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Location" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="The configuration is stored in a subfolder with the virtual machine's name." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:TextBox Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="Virtual machine folder" />
+                            <ui:Button Content="Browse…" Command="{Binding BrowseFolderCommand}" Margin="8,0,0,0" AutomationProperties.Name="Browse for the virtual machine folder" />
+                        </StackPanel>
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Generation" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Generation 2 is required for GPU partitioning." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <TextBlock Text="Generation 2" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    </ui:CardControl>
+                </StackPanel>
+
+                <!-- 2. Processors and memory -->
+                <StackPanel Visibility="{Binding Step2, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Virtual processors" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding ProcessorCaption}" Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:NumberBox Value="{Binding ProcessorCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="2"
+                                      Maximum="{Binding MaxProcessors}" SmallChange="1" MaxDecimalPlaces="0" SpinButtonPlacementMode="Inline"
+                                      MinWidth="160" AutomationProperties.Name="Virtual processors" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Startup memory (GB)" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding MemoryCaption}" Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:NumberBox Value="{Binding StartupMemoryGB, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="4"
+                                      Maximum="{Binding MaxMemoryGB}" SmallChange="1" LargeChange="4" MaxDecimalPlaces="0"
+                                      SpinButtonPlacementMode="Inline" MinWidth="160" AutomationProperties.Name="Startup memory in gigabytes" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Dynamic memory" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Off. GPU partitioning requires dynamic memory to be off." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:ToggleSwitch IsChecked="False" IsEnabled="False" AutomationProperties.Name="Dynamic memory"
+                                         ToolTipService.ShowOnDisabled="True"
+                                         ToolTip="Locked off: GPU partitioning requires dynamic memory to be off (R5)." />
+                    </ui:CardControl>
+                </StackPanel>
+
+                <!-- 3. Storage -->
+                <StackPanel Visibility="{Binding Step3, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Create a new virtual hard disk" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Dynamically expanding VHDX. Turn off to use an existing VHDX." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:ToggleSwitch IsChecked="{Binding NewDisk}" AutomationProperties.Name="Create a new virtual hard disk" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding NewDisk, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Size (GB)" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Windows 11 needs at least 64 GB." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:NumberBox Value="{Binding VhdxSizeGB, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Minimum="64" Maximum="65536"
+                                      SmallChange="16" LargeChange="64" MaxDecimalPlaces="0" SpinButtonPlacementMode="Inline"
+                                      MinWidth="160" AutomationProperties.Name="Virtual hard disk size in gigabytes" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding NewDisk, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Location" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding VhdxPath}" Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:TextBox Text="{Binding VhdxFolder, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="Virtual hard disk folder" />
+                            <ui:Button Content="Browse…" Command="{Binding BrowseVhdxFolderCommand}" Margin="8,0,0,0" AutomationProperties.Name="Browse for the virtual hard disk folder" />
+                        </StackPanel>
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding NewDisk, Converter={StaticResource InverseBoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <TextBlock Text="Existing virtual hard disk" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        </ui:CardControl.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:TextBox Text="{Binding ExistingVhdxPath, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="Existing virtual hard disk path" />
+                            <ui:Button Content="Browse…" Command="{Binding BrowseExistingVhdxCommand}" Margin="8,0,0,0" AutomationProperties.Name="Browse for an existing virtual hard disk" />
+                        </StackPanel>
+                    </ui:CardControl>
+                </StackPanel>
+
+                <!-- 4. Network -->
+                <StackPanel Visibility="{Binding Step4, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <TextBlock Text="Virtual switch" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        </ui:CardControl.Header>
+                        <ComboBox ItemsSource="{Binding Switches}" SelectedItem="{Binding SelectedSwitch, Mode=TwoWay}"
+                                  DisplayMemberPath="Display" MinWidth="280" AutomationProperties.Name="Virtual switch" />
+                    </ui:CardControl>
+                </StackPanel>
+
+                <!-- 5. Operating system -->
+                <StackPanel Visibility="{Binding Step5, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Guest operating system" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Linux is installed by hand from its ISO; the app sets up its GPU afterwards over SSH." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ComboBox ItemsSource="{Binding GuestOsChoices}" SelectedItem="{Binding SelectedGuestOs}" MinWidth="200"
+                                  AutomationProperties.Name="Guest operating system" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <TextBlock Text="Installation ISO image" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        </ui:CardControl.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:TextBox Text="{Binding IsoPath, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="ISO image path" />
+                            <ui:Button Content="Browse…" Command="{Binding BrowseIsoCommand}" Margin="8,0,0,0" AutomationProperties.Name="Browse for an ISO image" />
+                        </StackPanel>
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" IsEnabled="{Binding AutoDeployAvailable}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Deploy Windows automatically" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Applies Windows to the new disk and copies the GPU driver before the first boot. Off: the ISO is attached for a manual install." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:ToggleSwitch IsChecked="{Binding AutoDeploy}" AutomationProperties.Name="Deploy Windows automatically" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowCredentials, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <TextBlock Text="Edition" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        </ui:CardControl.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20" Margin="0,0,8,0"
+                                             Visibility="{Binding EditionsLoading, Converter={StaticResource BoolToVisibility}}" />
+                            <ComboBox ItemsSource="{Binding Editions}" SelectedItem="{Binding SelectedEdition, Mode=TwoWay}"
+                                      DisplayMemberPath="Display" MinWidth="300" AutomationProperties.Name="Windows edition" />
+                            <ui:Button Content="Read Editions" Command="{Binding LoadEditionsCommand}" Margin="8,0,0,0" />
+                        </StackPanel>
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowCredentials, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Administrator name" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="A local administrator account created during setup." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:TextBox Text="{Binding AdminName, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="Administrator name" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowCredentials, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Password" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Not stored. It exists only in the answer file, which is deleted after setup." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <StackPanel>
+                            <ui:PasswordBox x:Name="AdminPasswordBox" PasswordChanged="AdminPassword_Changed" MinWidth="300"
+                                            AutomationProperties.Name="Administrator password" Margin="0,0,0,8" />
+                            <ui:PasswordBox x:Name="AdminPasswordConfirmBox" PasswordChanged="AdminPasswordConfirm_Changed" MinWidth="300"
+                                            PlaceholderText="Confirm password" AutomationProperties.Name="Confirm administrator password" />
+                        </StackPanel>
+                    </ui:CardControl>
+                </StackPanel>
+
+                <!-- 6. Graphics -->
+                <StackPanel Visibility="{Binding Step6, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="GPU" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Only GPUs the host reports as partitionable are listed." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ComboBox ItemsSource="{Binding GpuChoices}" SelectedItem="{Binding SelectedGpu, Mode=TwoWay}"
+                                  DisplayMemberPath="Name" MinWidth="300" AutomationProperties.Name="GPU" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding HasGpuSelected, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Allocation" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding AllocationCaption}" Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <Slider Value="{Binding AllocationPercent, Mode=TwoWay}" Minimum="5" Maximum="100" SmallChange="5" LargeChange="25"
+                                    TickFrequency="25" TickPlacement="BottomRight" Width="240" VerticalAlignment="Center"
+                                    AutomationProperties.Name="GPU allocation percent" />
+                            <TextBlock Text="{Binding AllocationPercent, StringFormat={}{0:0}%}" VerticalAlignment="Center" MinWidth="44" Margin="12,0,0,0"
+                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        </StackPanel>
+                    </ui:CardControl>
+                </StackPanel>
+
+                <!-- 7. Review -->
+                <ItemsControl ItemsSource="{Binding ReviewLines}" Focusable="False"
+                              Visibility="{Binding Step7, Converter={StaticResource BoolToVisibility}}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type sys:String}">
+                            <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,4" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- Validation messages -->
+                <ItemsControl ItemsSource="{Binding Messages}" Margin="0,12,0,0" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type validation:ValidationMessage}">
+                            <TextBlock Text="{Binding Message}" Style="{StaticResource Warning}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- Run -->
+                <StackPanel Margin="0,12,0,0" Visibility="{Binding IsInput, Converter={StaticResource InverseBoolToVisibility}}">
+                    <ProgressBar Value="{Binding ProgressValue, Mode=OneWay}" IsIndeterminate="{Binding ProgressIndeterminate}" Maximum="100"
+                                 Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding StepText}" TextWrapping="Wrap" Margin="0,8" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsFinished, Converter={StaticResource BoolToVisibility}}">
+                        <ui:Button Content="S_tart" Command="{Binding StartVmCommand}" Appearance="Primary" Margin="0,0,8,0" />
+                        <ui:Button Content="_Connect" Command="{Binding ConnectVmCommand}" Margin="0,0,8,0" />
+                        <ui:Button Content="_Open Virtual Machine" Click="Open_Click" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Visibility="{Binding HasFailed, Converter={StaticResource BoolToVisibility}}">
+                        <ui:Button Content="_Remove Partially Created Virtual Machine" Command="{Binding RemovePartialCommand}" Margin="0,0,8,0" />
+                        <ui:Button Content="Back to Review" Command="{Binding EditAgainCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Back / Next / Create -->
+        <Border Grid.Row="1" Padding="36,12" Background="{DynamicResource LayerFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"
+                Visibility="{Binding IsInput, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <ui:Button Content="_Back" Command="{Binding BackCommand}" IsEnabled="{Binding CanGoBack}" Margin="0,0,8,0" />
+                <ui:Button Content="_Next" Command="{Binding NextCommand}" Appearance="Primary"
+                           Visibility="{Binding IsNotLastStep, Converter={StaticResource BoolToVisibility}}" />
+                <ui:Button Content="Cr_eate" Command="{Binding CreateCommand}" Appearance="Primary"
+                           Visibility="{Binding IsLastStep, Converter={StaticResource BoolToVisibility}}" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Page>

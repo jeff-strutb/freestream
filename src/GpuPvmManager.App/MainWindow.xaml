@@ -1,0 +1,92 @@
+<ui:FluentWindow
+    x:Class="GpuPvmManager.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:views="clr-namespace:GpuPvmManager.App.Views"
+    Title="GPU-P VM Manager"
+    Width="1280" Height="860" MinWidth="900" MinHeight="600"
+    WindowStartupLocation="CenterScreen"
+    WindowBackdropType="Mica"
+    ExtendsContentIntoTitleBar="True"
+    Loaded="Window_Loaded">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Custom title bar: app name and host name. -->
+        <ui:TitleBar x:Name="AppTitleBar" Grid.Row="0" Title="GPU-P VM Manager">
+            <ui:TitleBar.Icon>
+                <ui:SymbolIcon Symbol="DeveloperBoard24" />
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
+
+        <StackPanel x:Name="Banners" Grid.Row="1" Margin="16,0,16,0">
+            <!-- Startup checks: block the app with the cause and the fix. -->
+            <ui:InfoBar x:Name="StartupBar" Severity="Error" IsClosable="False" IsOpen="False" Margin="0,4">
+                <ui:Button Content="_Check Again" Click="CheckAgain_Click" Margin="0,0,0,8" />
+            </ui:InfoBar>
+            <ui:InfoBar x:Name="StartupProgressBar" Severity="Informational" IsClosable="False" IsOpen="False"
+                        Title="Checking the host" Margin="0,4">
+                <ProgressBar IsIndeterminate="True" Margin="0,0,0,8" />
+            </ui:InfoBar>
+
+            <!-- Interrupted operation from a previous run. -->
+            <ui:InfoBar x:Name="RecoveryBar" Severity="Warning" IsClosable="False" IsOpen="False" Margin="0,4">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <ui:Button x:Name="ResumeButton" Content="_Resume" Appearance="Primary" Click="Resume_Click" Margin="0,0,8,0" />
+                    <ui:Button x:Name="RollBackButton" Content="Roll _back" Click="RollBack_Click" />
+                </StackPanel>
+            </ui:InfoBar>
+
+            <!-- Host driver update detection. -->
+            <ui:InfoBar x:Name="DriverChangeBar" Severity="Informational" IsClosable="True" IsOpen="False" Margin="0,4">
+                <StackPanel Margin="0,0,0,8">
+                    <ui:Button x:Name="SyncAllButton" Content="S_ync all" Appearance="Primary" Click="SyncAll_Click" HorizontalAlignment="Left" />
+                    <StackPanel x:Name="SyncAllProgress" Visibility="Collapsed" Margin="0,8,0,0">
+                        <ProgressBar x:Name="SyncAllBar" Maximum="100" />
+                        <TextBlock x:Name="SyncAllText" Style="{StaticResource Caption}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </StackPanel>
+            </ui:InfoBar>
+
+            <!-- R2: domain Group Policy reverted or manages R1. -->
+            <ui:InfoBar x:Name="PolicyBar" Severity="Warning" IsClosable="True" IsOpen="False"
+                        Title="Device-assignment policy" Margin="0,4" />
+
+            <ui:InfoBar x:Name="ShellErrorBar" Severity="Error" IsClosable="True" IsOpen="False" Margin="0,4" />
+        </StackPanel>
+
+        <ui:NavigationView x:Name="Nav" Grid.Row="2"
+                           PaneDisplayMode="Left"
+                           IsBackButtonVisible="Collapsed"
+                           IsPaneToggleVisible="True"
+                           OpenPaneLength="240"
+                           IsEnabled="False">
+            <ui:NavigationView.MenuItems>
+                <ui:NavigationViewItem x:Name="VmsItem" Content="Virtual machines" TargetPageType="{x:Type views:VirtualMachinesPage}"
+                                       AutomationProperties.Name="Virtual machines">
+                    <ui:NavigationViewItem.Icon><ui:SymbolIcon Symbol="Desktop24" /></ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem Content="Host" TargetPageType="{x:Type views:HostPage}" AutomationProperties.Name="Host">
+                    <ui:NavigationViewItem.Icon><ui:SymbolIcon Symbol="Server24" /></ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+            </ui:NavigationView.MenuItems>
+            <ui:NavigationView.FooterMenuItems>
+                <ui:NavigationViewItem Content="Activity" TargetPageType="{x:Type views:ActivityPage}" AutomationProperties.Name="Activity">
+                    <ui:NavigationViewItem.Icon><ui:SymbolIcon Symbol="History24" /></ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem Content="Settings" TargetPageType="{x:Type views:SettingsPage}" AutomationProperties.Name="Settings">
+                    <ui:NavigationViewItem.Icon><ui:SymbolIcon Symbol="Settings24" /></ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+            </ui:NavigationView.FooterMenuItems>
+        </ui:NavigationView>
+
+        <!-- Host for ContentDialogs (Shut down / Turn off / Remove GPU / restart vmms confirmations). -->
+        <ui:ContentDialogHost x:Name="DialogHost" Grid.Row="0" Grid.RowSpan="3" />
+    </Grid>
+</ui:FluentWindow>

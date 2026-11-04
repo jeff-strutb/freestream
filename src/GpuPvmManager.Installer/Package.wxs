@@ -1,0 +1,37 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="GPU-P VM Manager"
+           Manufacturer="StrutB"
+           Version="1.0.0.0"
+           UpgradeCode="{2FD45B8A-6A26-4B3A-A878-C1B143C4D330}"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Launch Condition="VersionNT64" Message="GPU-P VM Manager requires 64-bit Windows." />
+
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="GPU-P VM Manager" />
+    </StandardDirectory>
+
+    <!-- The app data folder (%ProgramData%\GpuPvmManager) is created by the app with an Administrators-only ACL
+         and is left in place on uninstall: it holds the journal, logs and driver manifests. -->
+
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="{7E2427A1-4089-4D44-8B32-3E747645DFF6}">
+      <Shortcut Id="AppShortcut"
+                Name="GPU-P VM Manager"
+                Description="Create and maintain GPU-P virtual machines"
+                Target="[INSTALLFOLDER]GpuPvmManager.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKLM" Key="Software\StrutB\GpuPvmManager" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Main" Title="GPU-P VM Manager" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

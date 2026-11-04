@@ -1,0 +1,38 @@
+[
+  {
+    "Name": "\\\\?\\PCI#VEN_1002&DEV_744C&SUBSYS_471E1DA2&REV_C8#6&3a2260d7&0&00000008#{064092b3-625e-43bf-9eb5-dc845897dd59}\\GPUPARAV",
+    "ExpectedPnpId": "PCI\\VEN_1002&DEV_744C&SUBSYS_471E1DA2&REV_C8\\6&3A2260D7&0&00000008",
+    "ValidPartitionCounts": [ 32 ],
+    "PartitionCount": 32,
+    "MinPartitionVRAM": "0",
+    "MaxPartitionVRAM": "1000000000",
+    "OptimalPartitionVRAM": "1000000000",
+    "MinPartitionEncode": "0",
+    "MaxPartitionEncode": "18446744073709551615",
+    "OptimalPartitionEncode": "18446744073709551615",
+    "MinPartitionDecode": "0",
+    "MaxPartitionDecode": "1000000000",
+    "OptimalPartitionDecode": "1000000000",
+    "MinPartitionCompute": "0",
+    "MaxPartitionCompute": "1000000000",
+    "OptimalPartitionCompute": "1000000000"
+  },
+  {
+    "Name": "\\\\?\\PCI#VEN_8086&DEV_A780&SUBSYS_7D251462&REV_04#3&11583659&0&10#{064092b3-625e-43bf-9eb5-dc845897dd59}\\GPUPARAV",
+    "ExpectedPnpId": "PCI\\VEN_8086&DEV_A780&SUBSYS_7D251462&REV_04\\3&11583659&0&10",
+    "ValidPartitionCounts": [ 32 ],
+    "PartitionCount": 32,
+    "MinPartitionVRAM": "0",
+    "MaxPartitionVRAM": "1000000000",
+    "OptimalPartitionVRAM": "1000000000",
+    "MinPartitionEncode": "0",
+    "MaxPartitionEncode": "18446744073709551615",
+    "OptimalPartitionEncode": "18446744073709551615",
+    "MinPartitionDecode": "0",
+    "MaxPartitionDecode": "1000000000",
+    "OptimalPartitionDecode": "1000000000",
+    "MinPartitionCompute": "0",
+    "MaxPartitionCompute": "1000000000",
+    "OptimalPartitionCompute": "1000000000"
+  }
+]

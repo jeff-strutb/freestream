@@ -1,0 +1,105 @@
+# Changes to the Nov 4, 2026 spec
+
+Changes Jeff approved after the original "GPU-P VM Manager — App Spec". They supersede the spec where they differ.
+
+## UI framework: WPF + Fluent instead of WinUI 3 (2026-11-04)
+
+The WinUI 3 XAML compiler only runs on Windows (it reads types through the Windows COM metadata dispenser;
+.NET throws PlatformNotSupportedException for that on macOS). To build on the Mac, the app layer is WPF with the
+WPF-UI Fluent library: Mica window, NavigationView, card-based settings pages, InfoBar, ContentDialog, NumberBox,
+theme following the system. Core, Host and the scripts are unchanged. The MSI (WiX) is still built on Windows.
+
+## R13: integration services (2026-11-04)
+
+| # | Rule | Detail |
+|---|---|---|
+| R13 | Integration services | Turn off Time Synchronization, Data Exchange (Key-Value Pair Exchange), Backup (VSS) and Guest Service Interface. Shutdown and Heartbeat stay on: Shutdown is how Apply shuts the VM down gracefully before a change, and Heartbeat is how the PowerShell Direct fallback knows the guest has booted. Services are matched by GUID, so a non-English host works. |
+
+- Create virtual machine, run step 6 becomes: turn off the R13 services (it no longer turns on Guest Service
+  Interface; the PowerShell Direct driver copy uses a remoting session and doesn't need it).
+- Compliance check: any R13 service that is on is a "Needs attention" row, fixed by Fix settings along with R5/R6.
+- Checkpoints stay disabled (R5, CheckpointType = Disabled), already enforced the same way.
+
+## UI: RemoteCodec's design language (2026-11-04)
+
+The app looks and behaves like Remote Codec's Windows app (`apps/winviewer/win`, its Fluent toolkit and
+`first_run.cpp`):
+
+- WinUI 3 colour tokens over Mica, Segoe UI Variable, type ramp Caption 12, Body 14, Body Strong 14 semibold,
+  Subtitle 20 semibold, Title 28 semibold.
+- Info cards: a tinted icon, a bold title and one line of reason. Cards sit side by side in rows of equal height.
+- Walkthrough windows (700 × 620, 28 px padding): centred title and explanation, a row of info cards, one call to
+  action; a finished step shows a green check and a success line instead of its button. Footer: Not Now (first
+  page) or Back on the left, page dots in the centre, Continue / Done (accent) on the right.
+- Buttons use Title Case ("Install Driver Update…"); an ellipsis means more input or an elevation follows. Accent
+  for the primary action, Danger for destructive ones. Dialogs open inside the window over a dimmed backdrop.
+- This replaces the original spec's "sentence case on buttons".
+
+Walkthroughs: first-run host setup (Hyper-V, vmms, device-assignment policy, GPU drivers, ticked off as each is
+ready), host driver update (below), dedicating a GPU to a VM, and Linux guest GPU setup.
+
+## Dedicated GPUs: Discrete Device Assignment (2026-11-04)
+
+Each host GPU is in one of three modes: **Host only**, **Partitioned** (GPU-P, any number of VMs plus the host) or
+**Dedicated** to one VM (DDA, the guest sees the real card and runs the vendor driver; the host loses it).
+
+- Dedicated mode needs Windows Server (Hyper-V DDA is Server-only); on client SKUs it isn't offered.
+- Attach: refuse if any VM has a partition adapter on that GPU; warn if it is the host's only display adapter;
+  VM Off (R3); Disable-PnpDevice on the host; Dismount-VMHostAssignableDevice -LocationPath -Force; Set-VM
+  AutomaticStopAction TurnOff, GuestControlledCacheTypes on, LowMemoryMappedIoSpace 3 GB, HighMemoryMappedIoSpace
+  per R6; Add-VMAssignableDevice -LocationPath. The R1 policy applies to DDA too.
+- Detach: VM Off; Remove-VMAssignableDevice; Mount-VMHostAssignableDevice; Enable-PnpDevice.
+- Guest driver: downloaded vendor package (below). Windows guest: extracted on the host, copied over PowerShell
+  Direct and installed with `pnputil /add-driver /subdirs /install` (signed package, no patching on a client
+  guest). Linux guest: the distro's in-kernel driver plus Mesa and linux-firmware via its package manager over SSH;
+  NVIDIA: the vendor's Linux .run installer.
+
+## Host GPU driver updates, handled by the app (2026-11-04)
+
+Replaces R12's "detect but never install". Follows `AMD-Driver-on-Windows-Server-2025.md` (the proven procedure).
+
+1. Find the latest driver (Driver sources), download it with progress and resume, extract it with 7-Zip.
+2. Server SKU and an INF decorated `NTamd64.10.0.1..`: patch `NTamd64.10.0.1..` → `NTamd64.10.0...` in the display,
+   HDMI audio and any amdogl/amdocl/amdvlk INFs, keeping encoding and a `.bak` copy. Client SKU: no patching.
+3. Shut down GPU VMs (after confirmation), suspend BitLocker, `bcdedit /set testsigning on`, register a resume task,
+   restart into firmware. **The person turns Secure Boot off** (Windows can't change it).
+4. After the restart the app resumes, confirms test signing is in effect, force-installs the display and audio
+   drivers with `UpdateDriverForPlugAndPlayDevices` (force flag, exact hardware ID), installs amdogl/amdocl/amdvlk
+   with pnputil when `atio6axx.dll` isn't in the display package, and checks the card reports OK.
+5. `bcdedit /set testsigning off`, restart into firmware. **The person turns Secure Boot back on.**
+6. After the restart: confirm Secure Boot on and the card OK, resume BitLocker, set
+   `ExcludeWUDriversInQualityUpdate = 1`, install Server-Media-Foundation if missing, then sync every partitioned
+   VM (Windows and Linux). Each step is journaled; the walkthrough shows where it stands after every restart.
+
+Client SKUs (no patching needed) skip steps 3 and 5: the signed package installs directly.
+
+Driver copies skip `*.log`: AMD's kernel driver keeps `atikmdag_dce_*.log` open in its driver-store folder.
+
+## Driver sources (researched 2026-11-04)
+
+| Vendor | Latest version | Download | Package |
+|---|---|---|---|
+| AMD | The product's driver page lists `whql-amd-software-adrenalin-edition-<ver>-win11-b.exe`; the highest version wins | drivers.amd.com needs `Referer: https://www.amd.com/` (otherwise a redirect to "Download incomplete") | 7-Zip archive appended to the exe |
+| NVIDIA | `lookupValueSearch.aspx` (series → product by the exact Windows device name), then `AjaxDriverService.php?func=DriverManualLookup` → `DownloadURL` | Direct | 7-Zip archive appended to the exe |
+| Intel | intel.com returns 403 to scripted requests (bot protection, not worked around) | The person downloads the package; the app takes it from there | — |
+| Linux GPU-P | microsoft/WSL latest release (`wsl.<ver>.x64.msi`: `lib/libd3d12.so`, `libd3d12core.so`, `libdxcore.so`); microsoft/WSL2-Linux-Kernel `drivers/hv/dxgkrnl` | GitHub, anonymous | MSI (administrative extract), source files |
+
+## Linux guests (2026-11-04)
+
+Replaces the non-goal "Linux guests".
+
+- Manual install only (no Linux auto-deploy). Secure Boot template `MicrosoftUEFICertificateAuthority`. The
+  guest OS (Windows or Linux) is chosen when creating a VM and can be changed on the VM's page.
+- Guest access is SSH with the native credential prompt (optionally remembered in Credential Manager). R13 turns
+  off Data Exchange, which is how Hyper-V learns a guest's address, so the app asks for the Linux guest's address
+  once and remembers it.
+- Partitioned GPU in a Linux guest: build and install dxgkrnl as a DKMS module from Microsoft's kernel source
+  (the branch closest to the guest's kernel), copy the WSL D3D12/DXCore libraries to `/usr/lib/wsl/lib` and the
+  host driver store to `/usr/lib/wsl/drivers`, install Mesa (d3d12 / dozen) from the distro.
+- SSH is guest work, not Hyper-V work: it runs in the Host library (SSH.NET), not through PowerShellRunner.
+
+## Open questions added (2026-11-04)
+
+- [ ] GPU-P in a Linux guest on consumer AMD (dxgkrnl from Microsoft's tree against the guest's distro kernel).
+- [ ] DDA on RDNA2/RDNA3 consumer cards: does the card come back after the VM shuts down (the known reset issue)?
+- [ ] The INF patch path for NVIDIA consumer drivers on Server (proven for AMD only).
