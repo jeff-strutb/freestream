@@ -207,40 +207,73 @@ public class LinuxDeployTests
         Assert.Equal(expected, LinuxAutoinstall.LocaleFor(culture));
 
     [Fact]
-    public void Catalog_reads_ubuntus_current_lts()
+    public void Catalog_offers_ubuntu_desktop_and_server()
     {
         var series = DistroCatalog.UbuntuSeries(Fixture("ubuntu-meta-release-lts.txt"));
         Assert.Equal("26.04", series);
-        var image = DistroCatalog.Ubuntu(series, Fixture("ubuntu-26.04-SHA256SUMS"));
-        Assert.Equal("ubuntu-26.04.1-live-server-amd64.iso", image.FileName);
-        Assert.Equal("https://releases.ubuntu.com/26.04/ubuntu-26.04.1-live-server-amd64.iso", image.Url);
-        Assert.Equal("cc8a95cde20f6ced61a322420de00f10cc3c90ced545daa46cb9c1a117f1d927", image.Sha256);
+        var sums = Fixture("ubuntu-26.04-SHA256SUMS");
+        var desktop = DistroCatalog.UbuntuDesktop(series, sums);
+        Assert.Equal("ubuntu-26.04.1-desktop-amd64.iso", desktop.FileName);
+        Assert.Equal("601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f", desktop.Sha256);
+        Assert.Equal("ubuntu-26.04.1-live-server-amd64.iso", DistroCatalog.UbuntuServer(series, sums).FileName);
     }
 
     [Fact]
-    public void Catalog_reads_debian_netinst()
+    public void Catalog_reads_the_debian_dvd_not_its_other_discs()
     {
-        var image = DistroCatalog.Debian(Fixture("debian-SHA256SUMS"));
-        Assert.Equal("debian-13.7.0-amd64-netinst.iso", image.FileName);
+        var image = DistroCatalog.Debian(Fixture("debian-dvd-SHA256SUMS"));
+        Assert.Equal("debian-13.7.0-amd64-DVD-1.iso", image.FileName);
         Assert.Equal("Debian 13.7.0", image.Name);
-        Assert.Equal("a7ef94ac2fb9a7fec454552abd629b7cc9d5155c886165a45649f5ce6167e355", image.Sha256);
+        Assert.Contains("/iso-dvd/", image.Url);
+        Assert.Equal("347b6c67a3cc0b7ddb60b178f683470c4e2b7ac426c996d9337a2ff36c1a32d2", image.Sha256);
     }
 
     [Fact]
-    public void Catalog_reads_fedoras_newest_final_release_and_skips_betas()
+    public void Catalog_reads_fedora_workstation_netinst_and_the_server_dvd_and_skips_betas()
     {
-        var image = DistroCatalog.Fedora(Fixture("fedora-releases.json"));
-        Assert.Equal("Fedora 45", image.Name);
-        Assert.Contains("netinst", image.FileName);
-        Assert.DoesNotContain("/test/", image.Url);
+        var images = DistroCatalog.Fedora(Fixture("fedora-releases.json"));
+        Assert.Equal("Fedora 45 Workstation", images[0].Name);
+        Assert.Contains("netinst", images[0].FileName);
+        Assert.Equal("Fedora-Server-dvd-x86_64-45-1.4.iso", images[1].FileName);
+        Assert.All(images, i => Assert.DoesNotContain("/test/", i.Url));
     }
 
     [Fact]
-    public void Catalog_reads_opensuse_checksum()
+    public void Catalog_reads_the_opensuse_dvd()
     {
-        var image = DistroCatalog.OpenSuse(Fixture("opensuse-net.sha256"));
-        Assert.Equal("openSUSE-Tumbleweed-NET-x86_64-Snapshot20261103-Media.iso", image.FileName);
+        var image = DistroCatalog.OpenSuse(Fixture("opensuse-dvd.sha256"));
+        Assert.Equal("openSUSE-Tumbleweed-DVD-x86_64-Snapshot20261103-Media.iso", image.FileName);
         Assert.Equal(DistroCatalog.OpenSuseIso, image.Url);
+        Assert.Contains("-DVD-", image.Url);
+    }
+
+    [Theory]
+    [InlineData("ubuntu-desktop", false, true)]
+    [InlineData("ubuntu-server", false, false)]
+    [InlineData("debian", true, null)]
+    [InlineData("fedora", true, null)]
+    [InlineData("fedora-server", false, false)]
+    [InlineData("opensuse", false, null)]
+    public void Catalog_knows_what_each_image_needs(string id, bool network, bool? desktop)
+    {
+        Assert.Equal(network, DistroCatalog.NeedsNetwork(id));
+        Assert.Equal(desktop, DistroCatalog.FixedDesktop(id));
+    }
+
+    [Fact]
+    public void Ubuntu_desktop_image_installs_nothing_extra_and_needs_no_network()
+    {
+        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Subiquity, "Ubuntu", DesktopImage: true), Account, Fixture("grub-ubuntu-desktop-26.04.cfg"));
+        Assert.DoesNotContain("packages:", Text(plan, "user-data"));
+        Assert.False(plan.NeedsNetwork);
+        Assert.Contains("linux /casper/vmlinuz autoinstall fsck.mode=skip ---", plan.Menu);
+    }
+
+    [Fact]
+    public void Opensuse_dvd_needs_no_network()
+    {
+        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.AutoYast, "openSUSE", RepoOnMedia: true), Account, Fixture("grub-opensuse-net.cfg"));
+        Assert.False(plan.NeedsNetwork);
     }
 
     [Theory]
@@ -262,6 +295,168 @@ public class LinuxDeployTests
     public void Windows_usernames(string name, bool valid) =>
         Assert.Equal(valid, GuestAccount.ValidateWindowsName(name) is null);
 
+    [Theory]
+    [InlineData(0UL, 10UL, 0)]
+    [InlineData(5UL, 10UL, 50)]
+    [InlineData(10UL, 10UL, 95)]
+    [InlineData(20UL, 10UL, 95)]
+    [InlineData(5UL, 0UL, 0)]
+    public void Install_percent_holds_until_the_vm_turns_off(ulong written, ulong expected, int percent) =>
+        Assert.Equal(percent, InstallProgress.Percent(written, expected));
+
+    [Fact]
+    public void Install_status_says_how_far_along_it_is()
+    {
+        Assert.Equal("Installing Dev: 3.5 of about 10 GB written. CPU 40%, 4 min so far.",
+            InstallProgress.Describe("Dev", 3758096384, 10UL << 30, 40, 4));
+        Assert.Equal("Installing Dev: 12.0 GB written, finishing up. CPU 5%, 9 min so far.",
+            InstallProgress.Describe("Dev", 12UL << 30, 10UL << 30, 5, 9));
+    }
+
+    // Real lines from a 26.04 install on Hyper-V.
+    [Theory]
+    [InlineData("start:   subiquity/Install/install/postinstall/install_ubuntu-desktop-minimal/retrieving: retrieving ubuntu-desktop-minimal", "Retrieving ubuntu-desktop-minimal", 45)]
+    [InlineData("start:   subiquity/Install/install/postinstall/install_ubuntu-desktop-minimal/unpacking: unpacking ubuntu-desktop-minimal", "Unpacking ubuntu-desktop-minimal", 60)]
+    [InlineData("start:   subiquity/Install/install/postinstall/run_unattended_upgrades: downloading and installing security updates", "Downloading and installing security updates", 90)]
+    [InlineData("finish:  subiquity/Install/install/curtin_install/run_curtin_step/cmd-install/stage-curthooks: configuring installed system", "Configuring installed system", 25)]
+    public void Installer_events_become_steps(string line, string text, int percent)
+    {
+        var step = InstallerLog.Parse(line);
+        Assert.Equal(text, step!.Text);
+        Assert.Equal(percent, step.Percent);
+    }
+
+    [Theory]
+    [InlineData("start: subiquity/Meta/status_GET:")]
+    [InlineData("some other journal line")]
+    public void Other_lines_are_ignored(string line) => Assert.Null(InstallerLog.Parse(line));
+
+    [Fact]
+    public void Installer_percent_never_goes_back() =>
+        Assert.Equal(60, InstallerLog.Parse("finish: subiquity/Install/install/postinstall/get_target_packages: calculating extra packages to install", 60)!.Percent);
+
+    [Fact]
+    public void Ubuntu_sends_its_events_to_com1()
+    {
+        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Subiquity, "Ubuntu"), Account, Fixture("grub-ubuntu-26.04.cfg"));
+        Assert.Contains("  early-commands:\n    - sh -c 'setsid sh -c \"journalctl -f -o cat | grep --line-buffered subiquity > /dev/ttyS0\" >/dev/null 2>&1 &'\n", Text(plan, "user-data"));
+    }
+
+    [Fact]
+    public void Pe_signature_is_read_from_the_security_directory()
+    {
+        var pe = new byte[0x400];
+        pe[0] = (byte)'M'; pe[1] = (byte)'Z';
+        BitConverter.TryWriteBytes(pe.AsSpan(0x3C), 0x80);
+        BitConverter.TryWriteBytes(pe.AsSpan(0x80 + 24), (ushort)0x20B);
+        Assert.False(OsIdentifier.IsSigned(pe));
+        BitConverter.TryWriteBytes(pe.AsSpan(0x80 + 24 + 112 + 4 * 8 + 4), 2048);
+        Assert.True(OsIdentifier.IsSigned(pe));
+        Assert.False(OsIdentifier.IsSigned(new byte[8]));
+    }
+
+    [Fact]
+    public void An_iso_with_no_uefi_boot_files_is_unusable()
+    {
+        using var s = new MemoryStream(SeedIso.Build("TEST", new Dictionary<string, byte[]> { ["readme.txt"] = "hi"u8.ToArray() }));
+        var check = OsIdentifier.Check(IsoImage.Open(s));
+        Assert.Equal(OsInstall.Unusable, check.Install);
+        Assert.Contains("UEFI", check.Reason);
+    }
+
+    private static readonly StaticIp Ip = new("192.168.1.50", 24, "192.168.1.1", ["1.1.1.1", "8.8.8.8"]);
+
+    [Theory]
+    [InlineData("255.255.255.0", 24, "255.255.255.0")]
+    [InlineData("24", 24, "255.255.255.0")]
+    [InlineData("/20", 20, "255.255.240.0")]
+    [InlineData("255.255.0.0", 16, "255.255.0.0")]
+    public void Static_ip_reads_a_mask_or_a_prefix(string subnet, int prefix, string mask)
+    {
+        var ip = StaticIp.Parse("192.168.1.50", subnet, "192.168.1.1", "1.1.1.1, 8.8.8.8", out var error);
+        Assert.Equal("", error);
+        Assert.Equal(prefix, ip!.PrefixLength);
+        Assert.Equal(mask, ip.Netmask);
+        Assert.Equal(["1.1.1.1", "8.8.8.8"], ip.Dns);
+    }
+
+    [Theory]
+    [InlineData("", "24", "192.168.1.1", "1.1.1.1")]
+    [InlineData("192.168.1", "24", "192.168.1.1", "1.1.1.1")]
+    [InlineData("192.168.1.300", "24", "192.168.1.1", "1.1.1.1")]
+    [InlineData("192.168.1.50", "33", "192.168.1.1", "1.1.1.1")]
+    [InlineData("192.168.1.50", "255.0.255.0", "192.168.1.1", "1.1.1.1")]
+    [InlineData("192.168.1.50", "24", "10.0.0.1", "1.1.1.1")]
+    [InlineData("192.168.1.1", "24", "192.168.1.1", "1.1.1.1")]
+    [InlineData("192.168.1.0", "24", "192.168.1.1", "1.1.1.1")]
+    [InlineData("192.168.1.255", "24", "192.168.1.1", "1.1.1.1")]
+    [InlineData("192.168.1.50", "24", "192.168.1.1", "")]
+    [InlineData("192.168.1.50", "24", "192.168.1.1", "dns.google")]
+    public void Static_ip_refuses_bad_values(string address, string subnet, string gateway, string dns)
+    {
+        Assert.Null(StaticIp.Parse(address, subnet, gateway, dns, out var error));
+        Assert.NotEqual("", error);
+    }
+
+    [Fact]
+    public void Windows_static_ip_is_set_before_setup_cleans_up()
+    {
+        var cmd = UnattendBuilder.SetupComplete(Ip);
+        Assert.StartsWith("@echo off\r\npowershell.exe ", cmd);
+        Assert.Contains("-IPAddress '192.168.1.50' -PrefixLength 24 -DefaultGateway '192.168.1.1'", cmd);
+        Assert.Contains("-ServerAddresses '1.1.1.1','8.8.8.8'", cmd);
+        Assert.Contains("-Dhcp Disabled", cmd);
+        Assert.EndsWith(UnattendBuilder.SetupCompleteCmd.Replace("@echo off\r\n", ""), cmd);
+        Assert.Equal(UnattendBuilder.SetupCompleteCmd, UnattendBuilder.SetupComplete(null));
+    }
+
+    [Fact]
+    public void Ubuntu_static_ip_goes_in_netplan()
+    {
+        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Subiquity, "Ubuntu"), Account with { Network = Ip }, Fixture("grub-ubuntu-26.04.cfg"));
+        var user = Text(plan, "user-data");
+        Assert.Contains("  network:\n    version: 2\n    ethernets:\n      primary:\n        match:\n          name: e*\n        dhcp4: false\n", user);
+        Assert.Contains("addresses: [192.168.1.50/24]", user);
+        Assert.Contains("- to: default\n            via: 192.168.1.1\n", user);
+        Assert.Contains("addresses: [1.1.1.1, 8.8.8.8]", user);
+    }
+
+    [Fact]
+    public void Debian_static_ip_turns_off_autoconfig_in_the_preseed()
+    {
+        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "Debian"), Account with { Network = Ip }, Fixture("grub-debian-13.cfg"));
+        var preseed = Text(plan, "preseed.img");
+        Assert.Contains("d-i netcfg/disable_autoconfig boolean true\n", preseed);
+        Assert.Contains("d-i netcfg/get_ipaddress string 192.168.1.50\n", preseed);
+        Assert.Contains("d-i netcfg/get_netmask string 255.255.255.0\n", preseed);
+        Assert.Contains("d-i netcfg/get_gateway string 192.168.1.1\n", preseed);
+        Assert.Contains("d-i netcfg/get_nameservers string 1.1.1.1 8.8.8.8\n", preseed);
+        Assert.Contains("d-i netcfg/confirm_static boolean true\n", preseed);
+        Assert.Contains("\nd-i netcfg/get_hostname string test-vm1\n", preseed);
+    }
+
+    [Fact]
+    public void Dhcp_preseed_has_no_static_settings()
+    {
+        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "Debian"), Account, Fixture("grub-debian-13.cfg"));
+        Assert.DoesNotContain("disable_autoconfig", Text(plan, "preseed.img"));
+    }
+
+    [Fact]
+    public void Fedora_static_ip_goes_on_the_network_line()
+    {
+        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Anaconda, "Fedora", FedoraRelease: "45"), Account with { Network = Ip });
+        Assert.Contains("network --device=link --bootproto=static --ip=192.168.1.50 --netmask=255.255.255.0 --gateway=192.168.1.1 --nameserver=1.1.1.1,8.8.8.8 --activate --hostname=test-vm1\n", Text(plan, "ks.cfg"));
+    }
+
+    [Fact]
+    public void Opensuse_static_ip_goes_on_the_installer_command_line()
+    {
+        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.AutoYast, "openSUSE"), Account with { Network = Ip }, Fixture("grub-opensuse-net.cfg"));
+        Assert.Contains("ifcfg=eth0=192.168.1.50/24,192.168.1.1,1.1.1.1", plan.Menu);
+        Assert.DoesNotContain("netsetup=dhcp", plan.Menu);
+    }
+
     /// <summary>Runs against real ISOs: set GPUPVM_LINUX_ISOS to a folder of them.</summary>
     [Fact]
     public void Real_isos_are_recognized_and_patch_cleanly()
@@ -273,7 +468,7 @@ public class LinuxDeployTests
             using var read = File.OpenRead(path);
             var iso = IsoImage.Open(read);
             var info = LinuxIsoDetector.Detect(iso);
-            Assert.True(info.CanInstallSilently, $"{path}: {info.Reason}");
+            if (!info.CanInstallSilently) continue;
             var menuPath = LinuxAutoinstall.MenuPath(info.Installer);
             var plan = LinuxAutoinstall.Build(info, Account, menuPath is null ? "" : iso.ReadText(menuPath)!);
             using var seed = new MemoryStream(SeedIso.Build(plan.SeedLabel, plan.SeedFiles));

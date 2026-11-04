@@ -1,10 +1,10 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-  Attaches a Linux seed ISO to a VM, and removes the install media when the install has finished.
+  Attaches a Linux seed ISO to a VM, reports an install's progress, and removes the install media when it's done.
 .DESCRIPTION
-  Args: { action: attachSeed, vmId, seedPath } or { action: finish, vmId, folder }
+  Args: { action: attachSeed, vmId, seedPath, pipe }, { action: status, vmId } or { action: finish, vmId, folder }
 #>
 
 [CmdletBinding()]
@@ -88,11 +88,23 @@ try {
     & {
         Import-Module Hyper-V
         $vm = Get-VmOrFail $A.vmId
+        if ([string]$A.action -eq 'status') {
+            # What Hyper-V can see from outside the guest: how much it has written, and how busy it is.
+            $disk = @(Get-VMHardDiskDrive -VM $vm) | Select-Object -First 1
+            $script:Result = [ordered]@{
+                state     = [string]$vm.State
+                diskBytes = if ($disk) { U64 (Get-VHD -Path $disk.Path).FileSize } else { '0' }
+                cpuUsage  = [int]$vm.CPUUsage
+            }
+            return
+        }
         Assert-VmOff $vm
         switch ([string]$A.action) {
             'attachSeed' {
                 Send-Progress 50 'Attaching the answer file'
                 Add-VMDvdDrive -VM $vm -Path ([string]$A.seedPath) | Out-Null
+                # The installer reports its steps over COM1; the app reads this pipe.
+                Set-VMComPort -VM $vm -Number 1 -Path ([string]$A.pipe)
                 $script:Result = [ordered]@{ vmId = [string]$vm.Id }
             }
             'finish' {
@@ -105,6 +117,7 @@ try {
                 }
                 Send-Progress 40 'Removing the installer'
                 foreach ($dvd in @(Get-VMDvdDrive -VM $vm)) { Remove-VMDvdDrive -VMDvdDrive $dvd }
+                Set-VMComPort -VM $vm -Number 1 -Path ''
                 Set-VMFirmware -VM $vm -FirstBootDevice $disk
                 if ($A.folder -and (Test-Path -LiteralPath ([string]$A.folder))) {
                     Remove-Item -LiteralPath ([string]$A.folder) -Recurse -Force

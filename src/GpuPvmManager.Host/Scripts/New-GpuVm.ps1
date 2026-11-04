@@ -6,7 +6,7 @@
 .DESCRIPTION
   Args:
    step "vm":          { name, path, vhdxPath, memoryStartupBytes, processorCount, switchName? }
-   step "firmware":    { vmId, isoPath?, secureBootTemplate? }   (isoPath = manual install: DVD added and first in
+   step "firmware":    { vmId, isoPath?, secureBootTemplate?, secureBoot? }   (isoPath = manual install: DVD added and first in
                        boot order; template MicrosoftWindows by default, MicrosoftUEFICertificateAuthority for Linux)
    step "integration": { vmId, disableKeys: [service GUID] }   turns these off; Shutdown and Heartbeat stay as they are
 #>
@@ -126,9 +126,10 @@ try {
             'firmware' {
                 $vm = Get-VmOrFail $A.vmId
                 Assert-VmOff $vm
-                Send-Progress 20 'Turning on Secure Boot'
+                Send-Progress 20 'Setting up Secure Boot'
                 $template = if ($A.secureBootTemplate) { [string]$A.secureBootTemplate } else { 'MicrosoftWindows' }
-                Set-VMFirmware -VM $vm -EnableSecureBoot On -SecureBootTemplate $template
+                if ($A.secureBoot -eq $false) { Set-VMFirmware -VM $vm -EnableSecureBoot Off }
+                else { Set-VMFirmware -VM $vm -EnableSecureBoot On -SecureBootTemplate $template }
                 Send-Progress 50 'Adding the Trusted Platform Module'
                 Set-VMKeyProtector -VM $vm -NewLocalKeyProtector
                 Enable-VMTPM -VM $vm

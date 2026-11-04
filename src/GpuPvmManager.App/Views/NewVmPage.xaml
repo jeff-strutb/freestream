@@ -6,6 +6,7 @@
     xmlns:sys="clr-namespace:System;assembly=System.Runtime"
     xmlns:validation="clr-namespace:GpuPvmManager.Core.Validation;assembly=GpuPvmManager.Core"
     xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    ScrollViewer.CanContentScroll="False"
     Title="New virtual machine">
 
     <Grid>
@@ -152,6 +153,44 @@
                         <ComboBox ItemsSource="{Binding Switches}" SelectedItem="{Binding SelectedSwitch, Mode=TwoWay}"
                                   DisplayMemberPath="Display" MinWidth="280" AutomationProperties.Name="Virtual switch" />
                     </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowStaticIpChoice, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Use a static IP address" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Off uses DHCP. Set by the automatic install, on Windows and Linux." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:ToggleSwitch IsChecked="{Binding UseStaticIp}" AutomationProperties.Name="Use a static IP address" />
+                    </ui:CardControl>
+                    <StackPanel Visibility="{Binding ShowStaticIpFields, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl Style="{StaticResource Card}">
+                            <ui:CardControl.Header>
+                                <TextBlock Text="IP address" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            </ui:CardControl.Header>
+                            <ui:TextBox Text="{Binding StaticAddress, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="192.168.1.50" MinWidth="240" AutomationProperties.Name="IP address" />
+                        </ui:CardControl>
+                        <ui:CardControl Style="{StaticResource Card}">
+                            <ui:CardControl.Header>
+                                <TextBlock Text="Subnet" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            </ui:CardControl.Header>
+                            <ui:TextBox Text="{Binding StaticSubnet, UpdateSourceTrigger=PropertyChanged}" MinWidth="240" AutomationProperties.Name="Subnet mask or prefix length" />
+                        </ui:CardControl>
+                        <ui:CardControl Style="{StaticResource Card}">
+                            <ui:CardControl.Header>
+                                <TextBlock Text="Gateway" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            </ui:CardControl.Header>
+                            <ui:TextBox Text="{Binding StaticGateway, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="192.168.1.1" MinWidth="240" AutomationProperties.Name="Gateway" />
+                        </ui:CardControl>
+                        <ui:CardControl Style="{StaticResource Card}">
+                            <ui:CardControl.Header>
+                                <StackPanel>
+                                    <TextBlock Text="DNS servers" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <TextBlock Text="Separate several with commas." Style="{StaticResource Caption}" />
+                                </StackPanel>
+                            </ui:CardControl.Header>
+                            <ui:TextBox Text="{Binding StaticDns, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="1.1.1.1, 8.8.8.8" MinWidth="240" AutomationProperties.Name="DNS servers" />
+                        </ui:CardControl>
+                    </StackPanel>
                 </StackPanel>
 
                 <!-- 5. Operating system -->
@@ -166,34 +205,43 @@
                         <ComboBox ItemsSource="{Binding GuestOsChoices}" SelectedItem="{Binding SelectedGuestOs}" MinWidth="200"
                                   AutomationProperties.Name="Guest operating system" />
                     </ui:CardControl>
-                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding IsLinux, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl Style="{StaticResource Card}">
                         <ui:CardControl.Header>
                             <StackPanel>
-                                <TextBlock Text="Linux distribution" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                <TextBlock Text="The current release, downloaded from its publisher and checked against the published checksum." Style="{StaticResource Caption}" />
+                                <TextBlock Text="Install from" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="Saved ISOs and current releases. Manage them, or add your own, in Available OS's." Style="{StaticResource Caption}" />
                             </StackPanel>
                         </ui:CardControl.Header>
                         <StackPanel Orientation="Horizontal">
                             <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20" Margin="0,0,8,0"
                                              Visibility="{Binding CatalogLoading, Converter={StaticResource BoolToVisibility}}" />
                             <ComboBox ItemsSource="{Binding LinuxChoices}" SelectedItem="{Binding SelectedLinux, Mode=TwoWay}"
-                                      DisplayMemberPath="Display" MinWidth="300" AutomationProperties.Name="Linux distribution" />
+                                      DisplayMemberPath="Display" MinWidth="300" AutomationProperties.Name="Operating system to install" />
                         </StackPanel>
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowKeepIso, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Keep the ISO on this machine" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="The next virtual machine won't need to download it. Off deletes it after the install." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:ToggleSwitch IsChecked="{Binding KeepIso}" AutomationProperties.Name="Keep the ISO on this machine" />
                     </ui:CardControl>
                     <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowIsoPicker, Converter={StaticResource BoolToVisibility}}">
                         <ui:CardControl.Header>
                             <StackPanel>
                                 <TextBlock Text="Installation ISO image" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                <TextBlock Text="{Binding LinuxIsoStatus}" TextWrapping="Wrap" MaxWidth="420" Style="{StaticResource Caption}" />
                             </StackPanel>
                         </ui:CardControl.Header>
                         <StackPanel Orientation="Horizontal">
                             <ui:TextBox Text="{Binding IsoPath, UpdateSourceTrigger=PropertyChanged}" MinWidth="300" AutomationProperties.Name="ISO image path" />
                             <ui:Button Content="Browse…" Command="{Binding BrowseIsoCommand}" Margin="8,0,0,0" AutomationProperties.Name="Browse for an ISO image" />
-                            <ui:Button Content="Check ISO" Command="{Binding CheckIsoCommand}" Margin="8,0,0,0"
-                                       Visibility="{Binding IsLinux, Converter={StaticResource BoolToVisibility}}" />
+                            <ui:Button Content="Check ISO" Command="{Binding CheckIsoCommand}" Margin="8,0,0,0" />
                         </StackPanel>
                     </ui:CardControl>
+                    <TextBlock Text="{Binding LinuxIsoStatus}" TextWrapping="Wrap" Margin="0,4,0,8" Style="{StaticResource Caption}"
+                               Visibility="{Binding LinuxIsoStatus, Converter={StaticResource TextToVisibility}}" />
                     <ui:CardControl Style="{StaticResource Card}" IsEnabled="{Binding AutoDeployAvailable}">
                         <ui:CardControl.Header>
                             <StackPanel>
@@ -202,6 +250,15 @@
                             </StackPanel>
                         </ui:CardControl.Header>
                         <ui:ToggleSwitch IsChecked="{Binding AutoDeploy}" AutomationProperties.Name="Install the operating system automatically" />
+                    </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Secure Boot" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding SecureBootCaption}" Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:ToggleSwitch IsChecked="{Binding SecureBoot}" IsEnabled="{Binding SecureBootAvailable}" AutomationProperties.Name="Secure Boot" />
                     </ui:CardControl>
                     <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowDesktopChoice, Converter={StaticResource BoolToVisibility}}">
                         <ui:CardControl.Header>
@@ -269,7 +326,7 @@
                             </StackPanel>
                         </ui:CardControl.Header>
                         <StackPanel Orientation="Horizontal">
-                            <Slider Value="{Binding AllocationPercent, Mode=TwoWay}" Minimum="5" Maximum="100" SmallChange="5" LargeChange="25"
+                            <Slider Value="{Binding AllocationPercent, Mode=TwoWay}" Minimum="0" Maximum="100" SmallChange="5" LargeChange="25"
                                     TickFrequency="25" TickPlacement="BottomRight" Width="240" VerticalAlignment="Center"
                                     AutomationProperties.Name="GPU allocation percent" />
                             <TextBlock Text="{Binding AllocationPercent, StringFormat={}{0:0}%}" VerticalAlignment="Center" MinWidth="44" Margin="12,0,0,0"

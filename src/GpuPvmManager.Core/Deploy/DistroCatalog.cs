@@ -13,9 +13,9 @@ public sealed record DistroImage(string Id, string Name, string Url, string File
 public static partial class DistroCatalog
 {
     public const string UbuntuFeed = "https://changelogs.ubuntu.com/meta-release-lts";
-    public const string DebianBase = "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/";
+    public const string DebianBase = "https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/";
     public const string FedoraFeed = "https://fedoraproject.org/releases.json";
-    public const string OpenSuseIso = "https://download.opensuse.org/tumbleweed/iso/openSUSE-Tumbleweed-NET-x86_64-Current.iso";
+    public const string OpenSuseIso = "https://download.opensuse.org/tumbleweed/iso/openSUSE-Tumbleweed-DVD-x86_64-Current.iso";
 
     /// <summary>The newest supported LTS series, e.g. 26.04, from meta-release-lts.</summary>
     public static string UbuntuSeries(string metaRelease)
@@ -29,10 +29,16 @@ public static partial class DistroCatalog
         return series ?? throw new InvalidDataException("Ubuntu's release list has no supported LTS.");
     }
 
-    public static DistroImage Ubuntu(string series, string sha256Sums)
+    public static DistroImage UbuntuDesktop(string series, string sha256Sums)
+    {
+        var (file, sha) = Newest(sha256Sums, UbuntuDesktopFile());
+        return new DistroImage("ubuntu-desktop", $"Ubuntu {series} LTS Desktop", $"https://releases.ubuntu.com/{series}/{file}", file, sha);
+    }
+
+    public static DistroImage UbuntuServer(string series, string sha256Sums)
     {
         var (file, sha) = Newest(sha256Sums, UbuntuServerFile());
-        return new DistroImage("ubuntu", $"Ubuntu {series} LTS", $"https://releases.ubuntu.com/{series}/{file}", file, sha);
+        return new DistroImage("ubuntu-server", $"Ubuntu {series} LTS Server", $"https://releases.ubuntu.com/{series}/{file}", file, sha);
     }
 
     public static DistroImage Debian(string sha256Sums)
@@ -42,19 +48,30 @@ public static partial class DistroCatalog
         return new DistroImage("debian", $"Debian {version}", DebianBase + file, file, sha);
     }
 
-    public static DistroImage Fedora(string releasesJson)
+    /// <summary>
+    /// Fedora has no full ISO for Workstation: its Live ISO has no automated installer, so Workstation comes from the
+    /// network install ISO. Server has a full DVD.
+    /// </summary>
+    public static IReadOnlyList<DistroImage> Fedora(string releasesJson)
     {
         using var doc = JsonDocument.Parse(releasesJson);
-        var best = doc.RootElement.EnumerateArray()
-            .Where(e => e.GetProperty("arch").GetString() == "x86_64" && e.GetProperty("variant").GetString() == "Everything")
+        var isos = doc.RootElement.EnumerateArray()
+            .Where(e => e.GetProperty("arch").GetString() == "x86_64")
             .Where(e => e.GetProperty("link").GetString()!.EndsWith(".iso", StringComparison.Ordinal))
-            .Where(e => e.GetProperty("link").GetString()!.Contains("netinst", StringComparison.Ordinal))
             .Where(e => int.TryParse(e.GetProperty("version").GetString(), out _))
-            .OrderByDescending(e => int.Parse(e.GetProperty("version").GetString()!))
-            .Select(e => (Link: e.GetProperty("link").GetString()!, Version: e.GetProperty("version").GetString()!, Sha: e.GetProperty("sha256").GetString()!))
-            .FirstOrDefault();
-        if (best.Link is null) throw new InvalidDataException("Fedora's release list has no network install ISO.");
-        return new DistroImage("fedora", $"Fedora {best.Version}", best.Link, best.Link[(best.Link.LastIndexOf('/') + 1)..], best.Sha.ToLowerInvariant());
+            .Select(e => (Link: e.GetProperty("link").GetString()!, Version: e.GetProperty("version").GetString()!,
+                Variant: e.GetProperty("variant").GetString()!, Sha: e.GetProperty("sha256").GetString()!.ToLowerInvariant()))
+            .OrderByDescending(e => int.Parse(e.Version))
+            .ToList();
+        var netinst = isos.FirstOrDefault(e => e.Variant == "Everything" && e.Link.Contains("netinst", StringComparison.Ordinal));
+        var dvd = isos.FirstOrDefault(e => e.Variant == "Server" && e.Link.Contains("-dvd-", StringComparison.Ordinal));
+        if (netinst.Link is null || dvd.Link is null) throw new InvalidDataException("Fedora's release list has no matching ISO.");
+        static string File(string link) => link[(link.LastIndexOf('/') + 1)..];
+        return
+        [
+            new DistroImage("fedora", $"Fedora {netinst.Version} Workstation", netinst.Link, File(netinst.Link), netinst.Sha),
+            new DistroImage("fedora-server", $"Fedora {dvd.Version} Server", dvd.Link, File(dvd.Link), dvd.Sha),
+        ];
     }
 
     public static DistroImage OpenSuse(string sha256File)
@@ -64,6 +81,17 @@ public static partial class DistroCatalog
         var file = m.Groups["file"].Value;
         return new DistroImage("opensuse", "openSUSE Tumbleweed", OpenSuseIso, file, m.Groups["sha"].Value.ToLowerInvariant());
     }
+
+    /// <summary>Whether the install fetches its packages from the internet.</summary>
+    public static bool NeedsNetwork(string id) => id is "debian" or "fedora";
+
+    /// <summary>A desktop or a server is what this image is, so there's nothing to choose.</summary>
+    public static bool? FixedDesktop(string id) => id switch
+    {
+        "ubuntu-desktop" => true,
+        "ubuntu-server" or "fedora-server" => false,
+        _ => null,
+    };
 
     private static (string File, string Sha) Newest(string sums, Regex fileName)
     {
@@ -80,7 +108,9 @@ public static partial class DistroCatalog
     private static partial Regex UbuntuVersion();
     [GeneratedRegex(@"^ubuntu-(?<version>\d+\.\d+(?:\.\d+)*)-live-server-amd64\.iso$")]
     private static partial Regex UbuntuServerFile();
-    [GeneratedRegex(@"^debian-(?<version>\d+\.\d+\.\d+)-amd64-netinst\.iso$")]
+    [GeneratedRegex(@"^ubuntu-(?<version>\d+\.\d+(?:\.\d+)*)-desktop-amd64\.iso$")]
+    private static partial Regex UbuntuDesktopFile();
+    [GeneratedRegex(@"^debian-(?<version>\d+\.\d+\.\d+)-amd64-DVD-1\.iso$")]
     private static partial Regex DebianFile();
     [GeneratedRegex(@"^(?<sha>[0-9a-fA-F]{64})\s+\*?(?<file>\S+)$")]
     private static partial Regex ShaLine();

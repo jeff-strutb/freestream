@@ -47,17 +47,24 @@ public static class Display
     public static string Driver(DriverSyncStatus s) => DriverSyncEvaluator.Describe(s);
 }
 
-public sealed record VmRow(VmInfo Vm, HostInfo Host)
+public sealed record VmRow(VmInfo Vm, HostInfo Host, bool Installing = false)
 {
     public Guid Id => Vm.Id;
     public string Name => Vm.Name;
-    public string StateText => Display.State(Vm.State);
+    public string StateText => Installing ? "Installing" : Display.State(Vm.State);
     public SymbolRegular StateSymbol => Display.StateSymbol(Vm.State);
     public string Processors => $"{Vm.ProcessorCount} virtual processors";
     public string Memory => $"{Display.Bytes(Vm.StartupMemoryBytes)} startup memory";
     public string Graphics => Display.Graphics(Vm, Host);
     public string Driver => Vm.Gpu is null ? "" : $"Drivers: {Display.Driver(Vm.DriverStatus)}";
-    public bool NeedsAttention => Vm.Issues.Count > 0;
+    public bool NeedsAttention => !Installing && Vm.Issues.Count > 0;
+    public string AttentionText => Vm.Issues.Count switch
+    {
+        0 => "",
+        1 => Vm.Issues[0].Title,
+        _ => $"{Vm.Issues[0].Title} and {Vm.Issues.Count - 1} more",
+    };
+    public string AttentionDetail => string.Join("\n", Vm.Issues.Select(i => i.Title));
     public string AutomationName => $"{Name}, {StateText}, {Graphics}";
 }
 

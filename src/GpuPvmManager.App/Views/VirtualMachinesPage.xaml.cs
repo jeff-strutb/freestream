@@ -16,7 +16,7 @@ public partial class VirtualMachinesPage : Page, INavigationAware
         InitializeComponent();
     }
 
-    public Task OnNavigatedToAsync() => ViewModel.RefreshCommand.ExecuteAsync(null);
+    public Task OnNavigatedToAsync() => ViewModel.OpenAsync();
 
     public Task OnNavigatedFromAsync() => Task.CompletedTask;
 
@@ -24,6 +24,9 @@ public partial class VirtualMachinesPage : Page, INavigationAware
 
     private void Vm_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: VmRow row }) App.MainWindow.NavigateTo(typeof(VmDetailsPage), row.Id);
+        if (sender is not FrameworkElement { Tag: VmRow row }) return;
+        // Still being set up: its settings would act on a half-installed machine, so show the run instead.
+        if (row.Installing) App.MainWindow.NavigateTo(typeof(NewVmPage));
+        else App.MainWindow.NavigateTo(typeof(VmDetailsPage), row.Id);
     }
 }

@@ -54,10 +54,11 @@ public sealed class DownloadService(AppPaths paths, ILogger<DownloadService> log
     /// redirects to "Download incomplete" without the Referer).
     /// </summary>
     public async Task<string> DownloadAsync(string url, string fileName, string? referer = null,
-        IProgress<DownloadProgress>? progress = null, CancellationToken ct = default)
+        IProgress<DownloadProgress>? progress = null, CancellationToken ct = default, string? folder = null)
     {
-        Directory.CreateDirectory(paths.Downloads);
-        var final = Path.Combine(paths.Downloads, fileName);
+        folder ??= paths.Downloads;
+        Directory.CreateDirectory(folder);
+        var final = Path.Combine(folder, fileName);
         var part = final + ".part";
 
         long? total = null;

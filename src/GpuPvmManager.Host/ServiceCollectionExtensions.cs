@@ -32,6 +32,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<DedicatedGpuService>();
         services.AddSingleton<LinuxGuestService>();
         services.AddSingleton<LinuxDeployService>();
+        services.AddSingleton<OsLibraryService>();
         return services;
     }
 }

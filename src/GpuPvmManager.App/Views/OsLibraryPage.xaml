@@ -1,0 +1,63 @@
+<Page
+    x:Class="GpuPvmManager.App.Views.OsLibraryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:vm="clr-namespace:GpuPvmManager.App.ViewModels"
+    xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    ScrollViewer.CanContentScroll="False"
+    Title="Available OS's">
+
+    <Grid Margin="{StaticResource PagePadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="Available OS's" Style="{StaticResource PageTitle}" />
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+            <ui:Button Content="_Add ISO…" Appearance="Primary" Command="{Binding AddCommand}" AutomationProperties.Name="Add ISO">
+                <ui:Button.Icon><ui:SymbolIcon Symbol="Add24" /></ui:Button.Icon>
+            </ui:Button>
+        </StackPanel>
+
+        <StackPanel Grid.Row="2">
+            <controls:ErrorBar Error="{Binding Error}" />
+            <ui:ProgressRing IsIndeterminate="True" HorizontalAlignment="Left" Width="32" Height="32" Margin="0,8"
+                             Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Loading" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Items}" AutomationProperties.Name="Available operating systems" Focusable="False">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type vm:OsRow}">
+                        <ui:CardControl Style="{StaticResource Card}">
+                            <ui:CardControl.Header>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Name}" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" />
+                                    <TextBlock Text="{Binding InstallText}" TextWrapping="Wrap" MaxWidth="560" Style="{StaticResource Caption}" />
+                                    <StackPanel Margin="0,6,0,0" Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}">
+                                        <ProgressBar Value="{Binding Percent, Mode=OneWay}" Maximum="100" Width="320" HorizontalAlignment="Left" />
+                                        <TextBlock Text="{Binding Status}" Style="{StaticResource Caption}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </ui:CardControl.Header>
+                            <StackPanel Orientation="Horizontal">
+                                <ui:Button Content="Download" Appearance="Primary"
+                                           Command="{Binding DataContext.DownloadCommand, RelativeSource={RelativeSource AncestorType=Page}}" CommandParameter="{Binding}"
+                                           Visibility="{Binding CanDownload, Converter={StaticResource BoolToVisibility}}" />
+                                <ui:Button Content="Remove…"
+                                           Command="{Binding DataContext.RemoveCommand, RelativeSource={RelativeSource AncestorType=Page}}" CommandParameter="{Binding}"
+                                           Visibility="{Binding CanRemove, Converter={StaticResource BoolToVisibility}}" />
+                            </StackPanel>
+                        </ui:CardControl>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </Grid>
+</Page>

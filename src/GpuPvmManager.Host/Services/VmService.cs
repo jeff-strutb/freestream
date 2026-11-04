@@ -13,12 +13,15 @@ public enum PowerAction { Start, Shutdown, TurnOff, DeleteSavedState, WaitHeartb
 /// <summary>List, read, start/stop and change VMs: processors, memory, MMIO, firmware, TPM.</summary>
 public sealed class VmService(PowerShellRunner runner, ManifestStore manifests, SettingsStore settings, GuestProfileStore profiles)
 {
-    public async Task<IReadOnlyList<VmInfo>> GetVmsAsync(HostInfo host, CancellationToken ct = default)
-    {
-        var dto = await runner.RunAsync<VmInventoryDto>(ScriptNames.GetVmInventory, new { vmId = (string?)null },
-            ScriptAccess.Read, ct: ct).ConfigureAwait(false);
-        return dto.Vms.Select(v => ToVmInfo(v, host, guestManifest: null, guestReadAttempted: false)).ToList();
-    }
+    public async Task<IReadOnlyList<VmInfo>> GetVmsAsync(HostInfo host, CancellationToken ct = default) =>
+        ToVms(await ReadVmsAsync(ct).ConfigureAwait(false), host);
+
+    /// <summary>The Hyper-V read alone, so it can run alongside the host read.</summary>
+    public Task<VmInventoryDto> ReadVmsAsync(CancellationToken ct = default) =>
+        runner.RunAsync<VmInventoryDto>(ScriptNames.GetVmInventory, new { vmId = (string?)null }, ScriptAccess.Read, ct: ct);
+
+    public IReadOnlyList<VmInfo> ToVms(VmInventoryDto dto, HostInfo host) =>
+        dto.Vms.Select(v => ToVmInfo(v, host, guestManifest: null, guestReadAttempted: false)).ToList();
 
     /// <summary>
     /// One VM. When the VM is Off and <paramref name="readGuest"/> is set, the guest manifest is read from the
@@ -183,13 +186,14 @@ public sealed class VmService(PowerShellRunner runner, ManifestStore manifests, 
     }
 
     /// <summary>Create step 4: Secure Boot (MicrosoftWindows), local key protector, vTPM; for a manual install the DVD first in boot order.</summary>
-    public Task ConfigureFirmwareAsync(Guid vmId, string? isoPath, GuestOs guestOs = GuestOs.Windows, CancellationToken ct = default) =>
+    public Task ConfigureFirmwareAsync(Guid vmId, string? isoPath, GuestOs guestOs = GuestOs.Windows, bool secureBoot = true, CancellationToken ct = default) =>
         runner.RunRawAsync(ScriptNames.NewGpuVm, new
         {
             step = "firmware",
             vmId = vmId.ToString(),
             isoPath,
             secureBootTemplate = guestOs == GuestOs.Linux ? "MicrosoftUEFICertificateAuthority" : "MicrosoftWindows",
+            secureBoot,
         }, ScriptAccess.Write, ct: ct);
 
     /// <summary>

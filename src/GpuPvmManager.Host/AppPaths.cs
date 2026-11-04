@@ -22,6 +22,7 @@ public sealed class AppPaths
     public string SettingsFile => Path.Combine(Root, "settings.json");
     public string KnownEventsOverride => Path.Combine(Root, "known-events.json");
     public string Downloads => Path.Combine(Root, "downloads");
+    public string Isos => Path.Combine(Root, "isos");
 
     public static string PowerShellExe =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -43,7 +44,7 @@ public sealed class AppPaths
                 FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
             new DirectoryInfo(Root).Create(sec);
         }
-        foreach (var d in new[] { Scripts, Runs, Logs, Vms, Downloads })
+        foreach (var d in new[] { Scripts, Runs, Logs, Vms, Downloads, Isos })
             Directory.CreateDirectory(d);
     }
 }

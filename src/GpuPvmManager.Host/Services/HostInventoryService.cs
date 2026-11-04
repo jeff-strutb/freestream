@@ -11,6 +11,7 @@ public sealed class HostInventoryService(PowerShellRunner runner, PolicyService 
 {
     private readonly Lock _gate = new();
     private Dictionary<string, GpuDto> _driverCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _packages = new(StringComparer.OrdinalIgnoreCase);
 
     /// <param name="includeDrivers">
     /// False skips the slow driver/VRAM queries and reuses the last full read (used by the 10 s Host page refresh).
@@ -19,10 +20,14 @@ public sealed class HostInventoryService(PowerShellRunner runner, PolicyService 
     {
         Dictionary<string, GpuDto> cache;
         lock (_gate) cache = _driverCache;
-        var needDrivers = includeDrivers || cache.Count == 0;
+        // During a Windows deploy, use what's already known instead of waiting minutes for DISM.
+        var needDrivers = cache.Count == 0 || (includeDrivers && !PowerShellRunner.DismBusy);
 
-        var dto = await runner.RunAsync<HostInventoryDto>(ScriptNames.GetHostInventory,
-            new { includeDrivers = needDrivers }, ScriptAccess.Read, ct: ct).ConfigureAwait(false);
+        Dictionary<string, string> known;
+        lock (_gate) known = new(_packages, StringComparer.OrdinalIgnoreCase);
+        Task<HostInventoryDto> Read() => runner.RunAsync<HostInventoryDto>(ScriptNames.GetHostInventory,
+            new { includeDrivers = needDrivers, knownPackages = known }, ScriptAccess.Read, ct: ct);
+        var dto = await (needDrivers ? runner.WithDismAsync(Read, ct) : Read()).ConfigureAwait(false);
 
         var gpus = new List<PartitionableGpu>();
         foreach (var g in dto.Gpus)
@@ -30,7 +35,11 @@ public sealed class HostInventoryService(PowerShellRunner runner, PolicyService 
             var src = g;
             if (needDrivers)
             {
-                lock (_gate) _driverCache[g.InstancePath] = g;
+                lock (_gate)
+                {
+                    _driverCache[g.InstancePath] = g;
+                    if (!string.IsNullOrEmpty(g.DriverPackageFolder)) _packages[$"{g.InfName}|{g.DriverVersion}"] = g.DriverPackageFolder;
+                }
             }
             else if (cache.TryGetValue(g.InstancePath, out var cached))
             {

@@ -12,12 +12,14 @@ public enum LinuxInstaller { Unsupported, Subiquity, DebianInstaller, Anaconda, 
 /// <param name="Reason">Why it can't install silently; empty when it can.</param>
 /// <param name="RepoOnMedia">The ISO carries its packages (Anaconda).</param>
 /// <param name="FedoraRelease">The Fedora release of a network install ISO, for its mirror list.</param>
+/// <param name="DesktopImage">The ISO copies a prebuilt desktop image, which is far faster than installing packages.</param>
 public sealed record LinuxIsoInfo(
     LinuxInstaller Installer,
     string Name,
     string Reason = "",
     bool RepoOnMedia = false,
-    string? FedoraRelease = null)
+    string? FedoraRelease = null,
+    bool DesktopImage = false)
 {
     public bool CanInstallSilently => Installer != LinuxInstaller.Unsupported;
 }
@@ -28,7 +30,8 @@ public sealed record LinuxAccount(
     string PasswordHash,
     string TimeZone = "Etc/UTC",
     string Locale = "en_US.UTF-8",
-    bool Desktop = true);
+    bool Desktop = true,
+    StaticIp? Network = null);
 
 /// <summary>What the VM needs to install by itself.</summary>
 /// <param name="SeedLabel">Volume label of the seed ISO; the installers find it by this.</param>
@@ -52,7 +55,8 @@ public static class LinuxIsoDetector
         var name = string.IsNullOrEmpty(label) ? iso.VolumeId : label;
 
         if (iso.Exists("casper/vmlinuz") && iso.Exists("casper/install-sources.yaml"))
-            return new LinuxIsoInfo(LinuxInstaller.Subiquity, name);
+            return new LinuxIsoInfo(LinuxInstaller.Subiquity, name,
+                DesktopImage: iso.ReadText("casper/install-sources.yaml")!.Contains("variant: desktop", StringComparison.Ordinal));
         if (iso.Exists("install.amd/vmlinuz") && iso.Exists("boot/grub/grub.cfg"))
             return new LinuxIsoInfo(LinuxInstaller.DebianInstaller, name);
         if (iso.Exists("images/pxeboot/vmlinuz") && iso.Exists("images/install.img"))
@@ -65,8 +69,10 @@ public static class LinuxIsoDetector
             return new LinuxIsoInfo(LinuxInstaller.Anaconda, name, "", onMedia, fedora && !onMedia ? discInfo?.ElementAtOrDefault(1)?.Trim() : null);
         }
         if (iso.Exists("boot/x86_64/loader/linux") && iso.Exists("boot/x86_64/loader/initrd") && !iso.Exists("LiveOS/squashfs.img"))
-            return new LinuxIsoInfo(LinuxInstaller.AutoYast, name);
+            return new LinuxIsoInfo(LinuxInstaller.AutoYast, name, RepoOnMedia: iso.Exists("repodata"));
 
+        if (iso.Exists("LiveOS/squashfs.img"))
+            return new LinuxIsoInfo(LinuxInstaller.Unsupported, name, "This is a live desktop ISO with no automated installer, so it will be attached for you to install by hand.");
         return new LinuxIsoInfo(LinuxInstaller.Unsupported, name,
             "Its installer has no way to run unattended, so it will be attached for you to install by hand.");
     }
@@ -86,11 +92,25 @@ public static partial class LinuxAutoinstall
 
     public static LinuxInstallPlan Build(LinuxIsoInfo iso, LinuxAccount a, string currentMenu = "") => iso.Installer switch
     {
-        LinuxInstaller.Subiquity => Subiquity(a, currentMenu),
+        LinuxInstaller.Subiquity => Subiquity(iso, a, currentMenu),
         LinuxInstaller.DebianInstaller => Debian(a, currentMenu),
         LinuxInstaller.Anaconda => Anaconda(iso, a),
-        LinuxInstaller.AutoYast => AutoYast(a, currentMenu),
+        LinuxInstaller.AutoYast => AutoYast(iso, a, currentMenu),
         _ => throw new InvalidOperationException(iso.Reason),
+    };
+
+    /// <summary>
+    /// About how large the virtual disk ends up, for the progress estimate. Estimates until they're calibrated
+    /// against real installs; the app logs each install's final size.
+    /// </summary>
+    public static ulong ExpectedDiskBytes(LinuxInstaller installer, bool desktop) => (installer, desktop) switch
+    {
+        (LinuxInstaller.Subiquity, true) => 10UL << 30,
+        (LinuxInstaller.Subiquity, false) => 6UL << 30,
+        (LinuxInstaller.Anaconda, true) => 10UL << 30,
+        (LinuxInstaller.AutoYast, true) => 9UL << 30,
+        (LinuxInstaller.DebianInstaller, true) => 8UL << 30,
+        _ => 4UL << 30,
     };
 
     /// <summary>A POSIX locale from a culture name; anything unusual falls back to en_US.</summary>
@@ -120,10 +140,14 @@ public static partial class LinuxAutoinstall
         throw new InvalidOperationException("This ISO's boot menu has no install entry.");
     }
 
-    private static LinuxInstallPlan Subiquity(LinuxAccount a, string menu)
+    private static LinuxInstallPlan Subiquity(LinuxIsoInfo iso, LinuxAccount a, string menu)
     {
+        var addDesktop = a.Desktop && !iso.DesktopImage;
         var (kernel, _, initrd) = FindInstallEntry(menu);
         var user = new StringBuilder("#cloud-config\nautoinstall:\n  version: 1\n")
+            // The installer's own events, out through COM1 to the app. Failing here costs only the detail.
+            .Append("  early-commands:\n")
+            .Append("    - sh -c 'setsid sh -c \"journalctl -f -o cat | grep --line-buffered subiquity > /dev/ttyS0\" >/dev/null 2>&1 &'\n")
             .Append($"  locale: {a.Locale}\n")
             .Append("  keyboard:\n    layout: us\n")
             .Append($"  timezone: {a.TimeZone}\n")
@@ -134,13 +158,19 @@ public static partial class LinuxAutoinstall
             .Append($"    password: '{a.PasswordHash}'\n")
             .Append("  ssh:\n    install-server: true\n    allow-pw: true\n")
             .Append("  storage:\n    layout:\n      name: lvm\n      match:\n        size: largest\n");
-        if (a.Desktop) user.Append("  packages:\n    - ubuntu-desktop-minimal\n");
+        if (a.Network is { } ip)
+            user.Append("  network:\n    version: 2\n    ethernets:\n      primary:\n        match:\n          name: e*\n")
+                .Append("        dhcp4: false\n")
+                .Append($"        addresses: [{ip.Cidr}]\n")
+                .Append($"        routes:\n          - to: default\n            via: {ip.Gateway}\n")
+                .Append($"        nameservers:\n          addresses: [{string.Join(", ", ip.Dns)}]\n");
+        if (addDesktop) user.Append("  packages:\n    - ubuntu-desktop-minimal\n");
         user.Append("  shutdown: poweroff\n");
         var meta = $"instance-id: {Guid.NewGuid():N}\nlocal-hostname: {Host(a)}\n";
         var files = new Dictionary<string, byte[]> { ["user-data"] = Utf8(user.ToString()), ["meta-data"] = Utf8(meta) };
         // fsck.mode=skip: the media check reports a changed menu on some releases. md5sum.txt is updated as well.
         var newMenu = $"set timeout=0\nmenuentry \"Install\" {{\n linux {kernel} autoinstall fsck.mode=skip ---\n initrd {initrd}\n}}\n";
-        return new LinuxInstallPlan("CIDATA", files, MenuPath(LinuxInstaller.Subiquity), newMenu, a.Desktop);
+        return new LinuxInstallPlan("CIDATA", files, MenuPath(LinuxInstaller.Subiquity), newMenu, addDesktop);
     }
 
     private static LinuxInstallPlan Debian(LinuxAccount a, string menu)
@@ -151,7 +181,7 @@ public static partial class LinuxAutoinstall
             d-i debian-installer/locale string {{a.Locale.Split('.')[0]}}
             d-i keyboard-configuration/xkb-keymap select us
             d-i netcfg/choose_interface select auto
-            d-i netcfg/get_hostname string {{Host(a)}}
+            {{DebianNetwork(a.Network)}}d-i netcfg/get_hostname string {{Host(a)}}
             d-i netcfg/hostname string {{Host(a)}}
             d-i netcfg/get_domain string local
             d-i mirror/country string manual
@@ -209,7 +239,7 @@ public static partial class LinuxAutoinstall
             lang {a.Locale}
             keyboard us
             timezone {a.TimeZone} --utc
-            network --bootproto=dhcp --activate --hostname={Host(a)}
+            {KickstartNetwork(a)}
             rootpw --lock
             user --name={a.UserName} --groups=wheel --iscrypted --password={a.PasswordHash}
             firewall --enabled --ssh
@@ -231,7 +261,7 @@ public static partial class LinuxAutoinstall
             null, null, !iso.RepoOnMedia);
     }
 
-    private static LinuxInstallPlan AutoYast(LinuxAccount a, string menu)
+    private static LinuxInstallPlan AutoYast(LinuxIsoInfo iso, LinuxAccount a, string menu)
     {
         var (kernel, _, initrd) = FindInstallEntry(menu);
         XNamespace y = "http://www.suse.com/1.0/yast2ns";
@@ -276,10 +306,26 @@ public static partial class LinuxAutoinstall
         var xml = new StringBuilder();
         using (var w = new Utf8Writer(xml)) doc.Save(w);
         var newMenu = "search --no-floppy --file /boot/x86_64/efi --set\nset timeout=0\nmenuentry 'Installation' {\n"
-                      + $" linux {kernel} splash=silent autoyast=label://OEMDRV/autoinst.xml netsetup=dhcp\n initrd {initrd}\n}}\n";
+                      + $" linux {kernel} splash=silent autoyast=label://OEMDRV/autoinst.xml {(a.Network is { } ip ? $"ifcfg=eth0={ip.Cidr},{ip.Gateway},{ip.Dns[0]}" : "netsetup=dhcp")}\n initrd {initrd}\n}}\n";
         return new LinuxInstallPlan("OEMDRV", new Dictionary<string, byte[]> { ["autoinst.xml"] = Utf8(xml.ToString()) },
-            MenuPath(LinuxInstaller.AutoYast), newMenu, NeedsNetwork: true);
+            MenuPath(LinuxInstaller.AutoYast), newMenu, NeedsNetwork: !iso.RepoOnMedia);
     }
+
+    private static string DebianNetwork(StaticIp? ip) => ip is null ? "" : $"""
+        d-i netcfg/disable_autoconfig boolean true
+        d-i netcfg/dhcp_failed note
+        d-i netcfg/dhcp_options select Configure network manually
+        d-i netcfg/get_ipaddress string {ip.Address}
+        d-i netcfg/get_netmask string {ip.Netmask}
+        d-i netcfg/get_gateway string {ip.Gateway}
+        d-i netcfg/get_nameservers string {string.Join(' ', ip.Dns)}
+        d-i netcfg/confirm_static boolean true
+
+        """.Replace("\r\n", "\n");
+
+    private static string KickstartNetwork(LinuxAccount a) => a.Network is { } ip
+        ? $"network --device=link --bootproto=static --ip={ip.Address} --netmask={ip.Netmask} --gateway={ip.Gateway} --nameserver={string.Join(',', ip.Dns)} --activate --hostname={Host(a)}"
+        : $"network --bootproto=dhcp --activate --hostname={Host(a)}";
 
     private static string Host(LinuxAccount a) => UnattendBuilder.SanitizeComputerName(a.ComputerName).ToLowerInvariant();
     private static byte[] Utf8(string s) => new UTF8Encoding(false).GetBytes(s);

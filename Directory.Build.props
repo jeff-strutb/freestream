@@ -10,5 +10,6 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- Windows-targeted projects (WPF app, Host, Host tests) build on macOS and Linux too. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DebugType>embedded</DebugType>
   </PropertyGroup>
 </Project>

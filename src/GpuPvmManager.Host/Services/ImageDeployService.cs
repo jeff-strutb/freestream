@@ -9,7 +9,7 @@ namespace GpuPvmManager.Host.Services;
 public sealed class ImageDeployService(PowerShellRunner runner, CredentialStore credentials)
 {
     public Task<EditionsDto> GetEditionsAsync(string isoPath, CancellationToken ct = default) =>
-        runner.RunAsync<EditionsDto>(ScriptNames.GetWindowsEditions, new { isoPath }, ScriptAccess.Write, ct: ct);
+        runner.WithDismAsync(() => runner.RunAsync<EditionsDto>(ScriptNames.GetWindowsEditions, new { isoPath }, ScriptAccess.Write, ct: ct), ct);
 
     public Task<DeployDto> CreateEmptyDiskAsync(string vhdxPath, ulong sizeBytes, CancellationToken ct = default) =>
         runner.RunAsync<DeployDto>(ScriptNames.DeployWindowsImage, new
@@ -24,10 +24,10 @@ public sealed class ImageDeployService(PowerShellRunner runner, CredentialStore 
     /// (with the encoded password) is DPAPI-protected and only decrypted inside the script.
     /// </summary>
     public Task<DeployDto> DeployAsync(string vhdxPath, ulong sizeBytes, string isoPath, int imageIndex, UnattendOptions unattend,
-        IProgress<ScriptProgress>? progress = null, CancellationToken ct = default)
+        StaticIp? staticIp = null, IProgress<ScriptProgress>? progress = null, CancellationToken ct = default)
     {
         var xml = UnattendBuilder.Build(unattend);
-        return runner.RunAsync<DeployDto>(ScriptNames.DeployWindowsImage, new
+        return runner.WithDismAsync(() => runner.RunAsync<DeployDto>(ScriptNames.DeployWindowsImage, new
         {
             mode = "auto",
             vhdxPath,
@@ -35,7 +35,7 @@ public sealed class ImageDeployService(PowerShellRunner runner, CredentialStore 
             isoPath,
             imageIndex,
             unattendBlob = credentials.ProtectStringForScript(xml),
-            setupCompleteCmd = UnattendBuilder.SetupCompleteCmd,
-        }, ScriptAccess.Write, progress, ct);
+            setupCompleteCmd = UnattendBuilder.SetupComplete(staticIp),
+        }, ScriptAccess.Write, progress, ct), ct);
     }
 }

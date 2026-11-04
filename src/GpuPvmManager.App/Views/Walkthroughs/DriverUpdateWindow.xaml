@@ -35,7 +35,7 @@
                     <controls:InfoCard Symbol="Desktop24" Tone="Success" Title="Updates your virtual machines"
                                        Detail="Every virtual machine that shares this GPU gets the new driver afterwards." />
                 </controls:CardRow>
-                <ui:InfoBar Severity="Warning" IsOpen="{Binding Unavailable, Converter={StaticResource TextToBool}, Mode=OneWay}" IsClosable="False"
+                <controls:Banner Severity="Warning" IsOpen="{Binding Unavailable, Converter={StaticResource TextToBool}, Mode=OneWay}" IsClosable="False"
                             Title="The app can't download this driver" Message="{Binding Unavailable}" />
                 <ui:Button Content="Use a Package I Downloaded…" Appearance="Transparent" Command="{Binding UsePackageCommand}"
                            HorizontalAlignment="Center" Margin="0,4,0,0" />
@@ -68,7 +68,7 @@
                     <controls:InfoCard Symbol="ArrowRight24" Tone="Success" Title="3. Sign in"
                                        Detail="GPU-P VM Manager opens and carries on where it stopped." />
                 </controls:CardRow>
-                <ui:InfoBar Severity="Warning" IsClosable="False" Message="{Binding RestartNotice}"
+                <controls:Banner Severity="Warning" IsClosable="False" Message="{Binding RestartNotice}"
                             IsOpen="{Binding RestartNotice, Converter={StaticResource TextToBool}, Mode=OneWay}" />
                 <ui:Button Content="{Binding RestartButton}" Appearance="Primary" Command="{Binding RestartHostCommand}"
                            HorizontalAlignment="Center" Margin="0,16,0,0" IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}" />

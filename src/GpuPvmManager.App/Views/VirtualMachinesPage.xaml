@@ -5,6 +5,7 @@
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:vm="clr-namespace:GpuPvmManager.App.ViewModels"
     xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    ScrollViewer.CanContentScroll="False"
     Title="Virtual machines">
 
     <Grid Margin="{StaticResource PagePadding}">
@@ -62,10 +63,14 @@
                                     </TextBlock>
                                     <TextBlock Text="{Binding Driver}" Style="{StaticResource Caption}" />
                                 </StackPanel>
-                                <ui:SymbolIcon Grid.Column="2" Symbol="Warning24" Margin="12,0"
-                                               Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                                               Visibility="{Binding NeedsAttention, Converter={StaticResource BoolToVisibility}}"
-                                               ToolTip="Needs attention" AutomationProperties.Name="Needs attention" />
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0"
+                                            ToolTip="{Binding AttentionDetail}"
+                                            Visibility="{Binding NeedsAttention, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock Text="{Binding AttentionText}" MaxWidth="300" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                               Margin="0,0,8,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    <ui:SymbolIcon Symbol="Warning24" Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                                   AutomationProperties.Name="{Binding AttentionText}" />
+                                </StackPanel>
                             </Grid>
                         </ui:CardAction>
                     </DataTemplate>

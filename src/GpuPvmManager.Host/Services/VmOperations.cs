@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GpuPvmManager.Core.Deploy;
@@ -42,6 +43,12 @@ public sealed record CreateVmRequest
     public DistroImage? LinuxImage { get; init; }
     public bool LinuxDesktop { get; init; } = true;
     public string TimeZone { get; init; } = "Etc/UTC";
+    /// <summary>Keep a downloaded ISO for next time, rather than deleting it after the install.</summary>
+    public bool KeepIso { get; init; } = true;
+    /// <summary>Secure Boot is the user's choice in New VM, and off by default there.</summary>
+    public bool SecureBootOff { get; init; }
+    /// <summary>Set by the automatic install; null is DHCP.</summary>
+    public StaticIp? StaticIp { get; init; }
 }
 
 public enum GpuChangeKind { None, SetAllocation, SwitchGpu, Add, Remove }
@@ -82,6 +89,7 @@ public sealed class VmOperations(
     SettingsStore settings,
     GuestProfileStore profiles,
     LinuxDeployService linux,
+    OsLibraryService library,
     ILogger<VmOperations> log)
 {
     private static readonly JsonSerializerOptions RequestJson = new(ScriptProtocol.JsonOptions);
@@ -198,7 +206,7 @@ public sealed class VmOperations(
                     await journal.RunStepAsync(op, CreateSteps.Media, async () =>
                     {
                         var sub = Sub(report, CreateSteps.Media);
-                        var iso = r.LinuxImage is { } image ? await linux.DownloadAsync(image, sub, ct).ConfigureAwait(false) : r.IsoPath!;
+                        var iso = r.LinuxImage is { } image ? (await library.EnsureAsync(image, sub, ct).ConfigureAwait(false)).Path : r.IsoPath!;
                         if (!r.LinuxSilent)
                         {
                             linux.RecordIso(mediaFolder, iso);
@@ -206,7 +214,7 @@ public sealed class VmOperations(
                         }
                         var account = new LinuxAccount(r.Name, r.AdminName!,
                             Sha512Crypt.Hash(r.AdminPassword ?? throw new InvalidOperationException("The password is required.")),
-                            r.TimeZone, LinuxAutoinstall.LocaleFor(r.Locale), r.LinuxDesktop);
+                            r.TimeZone, LinuxAutoinstall.LocaleFor(r.Locale), r.LinuxDesktop, r.StaticIp);
                         await linux.PrepareAsync(mediaFolder, iso, account, r.SwitchName is not null, sub, ct).ConfigureAwait(false);
                     }).ConfigureAwait(false);
                 }
@@ -234,7 +242,7 @@ public sealed class VmOperations(
                             await images.DeployAsync(r.VhdxPath, r.VhdxSizeBytes, r.IsoPath!, r.ImageIndex,
                                 new UnattendOptions(r.AdminName!, r.AdminPassword ?? throw new InvalidOperationException("The administrator password is required."),
                                     r.Name, r.UiLanguage, r.Locale),
-                                Sub(report, CreateSteps.Disk), ct).ConfigureAwait(false);
+                                r.StaticIp, Sub(report, CreateSteps.Disk), ct).ConfigureAwait(false);
                         else
                             await images.CreateEmptyDiskAsync(r.VhdxPath, r.VhdxSizeBytes, ct).ConfigureAwait(false);
                     }, mounts).ConfigureAwait(false);
@@ -257,7 +265,7 @@ public sealed class VmOperations(
                         if (!folderExisted) c.Folders.Add(vmFolder);
                     });
                     journal.SetVm(op, created);
-                    profiles.Update(created, p => p with { GuestOs = r.GuestOs, LinuxAddress = r.LinuxAddress ?? p.LinuxAddress });
+                    profiles.Update(created, p => p with { GuestOs = r.GuestOs, LinuxAddress = r.LinuxAddress ?? r.StaticIp?.Address ?? p.LinuxAddress });
                     return created;
                 }).ConfigureAwait(false);
             }
@@ -268,7 +276,7 @@ public sealed class VmOperations(
                 {
                     var downloaded = r.LinuxSilent || r.LinuxImage is not null;
                     var iso = downloaded ? linux.InstallIso(mediaFolder) : r.AutoDeploy ? null : r.IsoPath;
-                    await vms.ConfigureFirmwareAsync(vmId, iso, r.GuestOs, ct).ConfigureAwait(false);
+                    await vms.ConfigureFirmwareAsync(vmId, iso, r.GuestOs, !r.SecureBootOff, ct).ConfigureAwait(false);
                     if (r.LinuxSilent) await linux.AttachSeedAsync(vmId, mediaFolder, ct).ConfigureAwait(false);
                     else if (downloaded) Directory.Delete(mediaFolder, recursive: true);
                 }).ConfigureAwait(false);
@@ -315,8 +323,11 @@ public sealed class VmOperations(
             if (Pending(CreateSteps.Install))
             {
                 if (!r.LinuxSilent) journal.SkipStep(op, CreateSteps.Install, "Not needed");
-                else await journal.RunStepAsync(op, CreateSteps.Install, () =>
-                    InstallLinuxAsync(vmId, snapshot.Host, mediaFolder, Sub(report, CreateSteps.Install), ct)).ConfigureAwait(false);
+                else await journal.RunStepAsync(op, CreateSteps.Install, async () =>
+                {
+                    await InstallLinuxAsync(vmId, snapshot.Host, mediaFolder, Sub(report, CreateSteps.Install), ct).ConfigureAwait(false);
+                    if (!r.KeepIso && r.LinuxImage is { } image && library.Find(image.Id) is { } saved) library.Remove(saved);
+                }).ConfigureAwait(false);
             }
 
             if (Pending(CreateSteps.Finish))
@@ -335,18 +346,35 @@ public sealed class VmOperations(
     private async Task InstallLinuxAsync(Guid vmId, HostInfo host, string folder, IProgress<ScriptProgress> progress, CancellationToken ct)
     {
         var vm = await vms.GetVmAsync(vmId, host, readGuest: false, ct).ConfigureAwait(false);
-        if (vm.IsOff) await vms.SetPowerAsync(vmId, PowerAction.Start, ct: ct).ConfigureAwait(false);
+        // Resuming after the app closed: off with a full disk means it finished. Starting it would install again.
+        var before = await linux.StatusAsync(vmId, ct).ConfigureAwait(false);
+        if (vm.IsOff && ulong.Parse(before.DiskBytes, CultureInfo.InvariantCulture) < ProvenRules.GiB)
+            await vms.SetPowerAsync(vmId, PowerAction.Start, ct: ct).ConfigureAwait(false);
         var started = DateTimeOffset.UtcNow;
+        var expected = linux.ExpectedDiskBytes(folder);
+        ulong written = 0;
+        InstallerStep? step = null;
+        using var stopWatching = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var watcher = linux.WatchInstallerAsync(vmId, s => Volatile.Write(ref step, s), stopWatching.Token);
         while (true)
         {
+            var status = await linux.StatusAsync(vmId, ct).ConfigureAwait(false);
+            if (status.State == "Off") break;
+            written = ulong.Parse(status.DiskBytes, CultureInfo.InvariantCulture);
             var minutes = (int)(DateTimeOffset.UtcNow - started).TotalMinutes;
-            progress.Report(new ScriptProgress(Math.Min(95, minutes * 3), $"Installing in the virtual machine, {minutes} min so far. Connect to it to watch."));
-            await Task.Delay(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
-            vm = await vms.GetVmAsync(vmId, host, readGuest: false, ct).ConfigureAwait(false);
-            if (vm.IsOff) break;
+            // The installer's own words when it reports them; otherwise what Hyper-V can see from outside.
+            progress.Report(Volatile.Read(ref step) is { } now
+                ? new ScriptProgress(now.Percent, $"{now.Text}. {minutes} min so far.")
+                : new ScriptProgress(InstallProgress.Percent(written, expected), InstallProgress.Describe(vm.Name, written, expected, status.CpuUsage, minutes)));
             if (DateTimeOffset.UtcNow - started > LinuxInstallTimeout)
-                throw new InvalidOperationException($"{vm.Name} is still installing after {LinuxInstallTimeout.TotalHours:0} hours. Connect to it to see what the installer is waiting for.");
+                throw new InvalidOperationException($"{vm.Name} is still installing after {LinuxInstallTimeout.TotalHours:0} hours, with {Format.Bytes(written)} written. Open it in Hyper-V to see what the installer is waiting for.");
+            await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
         }
+        await stopWatching.CancelAsync().ConfigureAwait(false);
+        try { await watcher.ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        log.LogInformation("{Vm} finished installing in {Minutes} min; disk {Bytes} bytes, estimate {Expected}",
+            vm.Name, (int)(DateTimeOffset.UtcNow - started).TotalMinutes, written, expected);
         await linux.FinishAsync(vmId, folder, ct).ConfigureAwait(false);
     }
 

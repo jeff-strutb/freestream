@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using GpuPvmManager.App.Services;
 using GpuPvmManager.App.ViewModels;
 using Wpf.Ui.Abstractions.Controls;
 
@@ -8,10 +9,13 @@ namespace GpuPvmManager.App.Views;
 
 public partial class NewVmPage : Page, INavigationAware
 {
+    private readonly ShellState _shell;
+
     public NewVmViewModel ViewModel { get; }
 
-    public NewVmPage(NewVmViewModel viewModel)
+    public NewVmPage(NewVmViewModel viewModel, ShellState shell)
     {
+        _shell = shell;
         ViewModel = viewModel;
         DataContext = viewModel;
         InitializeComponent();
@@ -19,7 +23,7 @@ public partial class NewVmPage : Page, INavigationAware
         viewModel.PropertyChanged += OnViewModelChanged;
     }
 
-    public Task OnNavigatedToAsync() => ViewModel.LoadAsync();
+    public Task OnNavigatedToAsync() => ViewModel.HasActiveRun ? Task.CompletedTask : ViewModel.LoadAsync();
 
     public Task OnNavigatedFromAsync() => Task.CompletedTask;
 
@@ -29,6 +33,8 @@ public partial class NewVmPage : Page, INavigationAware
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(NewVmViewModel.IsRunning) or nameof(NewVmViewModel.HasFailed))
+            _shell.ActiveNewVmPage = ViewModel.HasActiveRun ? this : null;
         if (e.PropertyName == nameof(NewVmViewModel.AdminPassword) && ViewModel.AdminPassword.Length == 0 && AdminPasswordBox.Password.Length > 0)
             AdminPasswordBox.Password = "";
         if (e.PropertyName == nameof(NewVmViewModel.AdminPasswordConfirm) && ViewModel.AdminPasswordConfirm.Length == 0 && AdminPasswordConfirmBox.Password.Length > 0)

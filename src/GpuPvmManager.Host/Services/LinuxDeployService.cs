@@ -1,6 +1,9 @@
+using System.Globalization;
+using System.IO.Pipes;
 using System.Security.Cryptography;
 using GpuPvmManager.Core.Deploy;
 using GpuPvmManager.Core.Scripting;
+using GpuPvmManager.Host.Dto;
 using GpuPvmManager.Host.PowerShell;
 using Microsoft.Extensions.Logging;
 
@@ -12,43 +15,47 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
     private const string SeedFile = "seed.iso";
     private const string PatchedFile = "install.iso";
     private const string UsedIsoNote = "install-iso.txt";
+    private const string SizeNote = "install-size.txt";
 
     /// <summary>The current release of each distribution. One feed being down doesn't hide the others.</summary>
     public async Task<IReadOnlyList<DistroImage>> GetCatalogAsync(CancellationToken ct = default)
     {
-        Task<DistroImage>[] lookups =
+        Task<IReadOnlyList<DistroImage>>[] lookups =
         [
             Ubuntu(ct),
-            Debian(ct),
+            One(Debian(ct)),
             Fedora(ct),
-            OpenSuse(ct),
+            One(OpenSuse(ct)),
         ];
         await Task.WhenAll(lookups.Select(t => t.ContinueWith(_ => { }, TaskScheduler.Default))).ConfigureAwait(false);
         foreach (var failed in lookups.Where(t => t.IsFaulted))
             log.LogWarning(failed.Exception, "A distribution's release feed couldn't be read");
-        return lookups.Where(t => t.IsCompletedSuccessfully).Select(t => t.Result).ToList();
+        return lookups.Where(t => t.IsCompletedSuccessfully).SelectMany(t => t.Result).ToList();
     }
 
-    private async Task<DistroImage> Ubuntu(CancellationToken ct)
+    private static async Task<IReadOnlyList<DistroImage>> One(Task<DistroImage> image) => [await image.ConfigureAwait(false)];
+
+    private async Task<IReadOnlyList<DistroImage>> Ubuntu(CancellationToken ct)
     {
         var series = DistroCatalog.UbuntuSeries(await downloads.GetStringAsync(DistroCatalog.UbuntuFeed, ct: ct).ConfigureAwait(false));
-        return DistroCatalog.Ubuntu(series, await downloads.GetStringAsync($"https://releases.ubuntu.com/{series}/SHA256SUMS", ct: ct).ConfigureAwait(false));
+        var sums = await downloads.GetStringAsync($"https://releases.ubuntu.com/{series}/SHA256SUMS", ct: ct).ConfigureAwait(false);
+        return [DistroCatalog.UbuntuDesktop(series, sums), DistroCatalog.UbuntuServer(series, sums)];
     }
 
     private async Task<DistroImage> Debian(CancellationToken ct) =>
         DistroCatalog.Debian(await downloads.GetStringAsync(DistroCatalog.DebianBase + "SHA256SUMS", ct: ct).ConfigureAwait(false));
 
-    private async Task<DistroImage> Fedora(CancellationToken ct) =>
+    private async Task<IReadOnlyList<DistroImage>> Fedora(CancellationToken ct) =>
         DistroCatalog.Fedora(await downloads.GetStringAsync(DistroCatalog.FedoraFeed, ct: ct).ConfigureAwait(false));
 
     private async Task<DistroImage> OpenSuse(CancellationToken ct) =>
         DistroCatalog.OpenSuse(await downloads.GetStringAsync(DistroCatalog.OpenSuseIso + ".sha256", ct: ct).ConfigureAwait(false));
 
     /// <summary>Downloads an installer, or reuses an earlier download, and checks it against the publisher's checksum.</summary>
-    public async Task<string> DownloadAsync(DistroImage image, IProgress<ScriptProgress>? progress, CancellationToken ct)
+    public async Task<string> DownloadAsync(DistroImage image, string folder, IProgress<ScriptProgress>? progress, CancellationToken ct)
     {
         var bytes = new Progress<DownloadProgress>(p => progress?.Report(new ScriptProgress(p.Percent * 8 / 10, $"Downloading {image.Name}: {p.Percent}%")));
-        var path = await downloads.DownloadAsync(image.Url, image.FileName, null, bytes, ct).ConfigureAwait(false);
+        var path = await downloads.DownloadAsync(image.Url, image.FileName, null, bytes, ct, folder).ConfigureAwait(false);
         progress?.Report(new ScriptProgress(80, $"Checking {image.Name}"));
         await using var f = File.OpenRead(path);
         var sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct).ConfigureAwait(false));
@@ -57,12 +64,6 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
         File.Delete(path);
         throw new InvalidOperationException($"{image.FileName} doesn't match its published checksum, so it was deleted. Try again.");
     }
-
-    public static Task<LinuxIsoInfo> InspectAsync(string isoPath, CancellationToken ct = default) => Task.Run(() =>
-    {
-        using var f = File.OpenRead(isoPath);
-        return LinuxIsoDetector.Detect(IsoImage.Open(f));
-    }, ct);
 
     public string WorkFolder(Guid operationId) => Path.Combine(paths.Downloads, $"install-{operationId:N}");
 
@@ -99,7 +100,18 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
             }, ct).ConfigureAwait(false);
         }
         await File.WriteAllTextAsync(Path.Combine(folder, UsedIsoNote), used, ct).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(folder, SizeNote),
+            LinuxAutoinstall.ExpectedDiskBytes(info.Installer, account.Desktop).ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
     }
+
+    /// <summary>About how much the install writes to its disk; the progress estimate.</summary>
+    public ulong ExpectedDiskBytes(string folder) =>
+        File.Exists(Path.Combine(folder, SizeNote)) && ulong.TryParse(File.ReadAllText(Path.Combine(folder, SizeNote)), CultureInfo.InvariantCulture, out var v)
+            ? v
+            : 8UL << 30;
+
+    public Task<InstallStatusDto> StatusAsync(Guid vmId, CancellationToken ct) =>
+        runner.RunAsync<InstallStatusDto>(ScriptNames.SetVmInstallMedia, new { action = "status", vmId = vmId.ToString() }, ScriptAccess.Read, ct: ct);
 
     private static async Task CopyAsync(string from, string to, IProgress<ScriptProgress>? progress, CancellationToken ct)
     {
@@ -123,6 +135,37 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
         File.WriteAllText(Path.Combine(folder, UsedIsoNote), isoPath);
     }
 
+    private static string PipeName(Guid vmId) => $"GpuPvmInstall-{vmId:N}";
+
+    /// <summary>
+    /// Follows the installer's steps over the VM's COM1 pipe until cancelled. The pipe only exists while the VM runs,
+    /// and installers that don't report simply never send anything, so this retries and never fails the install.
+    /// </summary>
+    public async Task WatchInstallerAsync(Guid vmId, Action<InstallerStep> report, CancellationToken ct)
+    {
+        var floor = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await using var pipe = new NamedPipeClientStream(".", PipeName(vmId), PipeDirection.In, PipeOptions.Asynchronous);
+                await pipe.ConnectAsync(5000, ct).ConfigureAwait(false);
+                using var reader = new StreamReader(pipe);
+                while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+                {
+                    if (InstallerLog.Parse(line, floor) is not { } step) continue;
+                    floor = step.Percent;
+                    report(step);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
+            {
+                log.LogDebug(ex, "Installer pipe isn't readable yet");
+                await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     public string InstallIso(string folder) => File.ReadAllText(Path.Combine(folder, UsedIsoNote)).Trim();
 
     public Task AttachSeedAsync(Guid vmId, string folder, CancellationToken ct) =>
@@ -131,6 +174,7 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
             action = "attachSeed",
             vmId = vmId.ToString(),
             seedPath = Path.Combine(folder, SeedFile),
+            pipe = $@"\\.\pipe\{PipeName(vmId)}",
         }, ScriptAccess.Write, ct: ct);
 
     /// <summary>Removes the installers, boots from the disk, and refuses if the disk came back empty.</summary>

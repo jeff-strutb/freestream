@@ -5,6 +5,7 @@
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:vm="clr-namespace:GpuPvmManager.App.ViewModels"
     xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    ScrollViewer.CanContentScroll="False"
     Title="Host">
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -114,12 +115,12 @@
             </ItemsControl>
 
             <TextBlock Text="Device-assignment policy" Style="{StaticResource SectionHeader}" />
-            <ui:InfoBar Severity="Error" IsClosable="False" IsOpen="{Binding PolicyNeedsFix, Mode=OneWay}" Margin="0,4"
+            <controls:Banner Severity="Error" IsClosable="False" IsOpen="{Binding PolicyNeedsFix, Mode=OneWay}" Margin="0,4"
                         Title="Windows Server blocks GPU partitioning"
                         Message="Virtual machines with a GPU fail to start with &quot;Insufficient system resources&quot; (VMMS event 34508) until this is fixed.">
                 <ui:Button Content="_Fix" Command="{Binding FixPolicyCommand}" Appearance="Primary" Margin="0,0,0,8" HorizontalAlignment="Left" />
-            </ui:InfoBar>
-            <ui:InfoBar Severity="Warning" IsClosable="False" IsOpen="{Binding PolicyWarning, Mode=OneWay}" Margin="0,4"
+            </controls:Banner>
+            <controls:Banner Severity="Warning" IsClosable="False" IsOpen="{Binding PolicyWarning, Mode=OneWay}" Margin="0,4"
                         Title="Group Policy" Message="{Binding PolicyWarningText}" />
             <ui:CardControl Style="{StaticResource Card}">
                 <ui:CardControl.Icon><ui:SymbolIcon Symbol="ShieldCheckmark24" /></ui:CardControl.Icon>

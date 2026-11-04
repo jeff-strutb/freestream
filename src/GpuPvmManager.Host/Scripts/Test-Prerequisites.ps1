@@ -88,19 +88,25 @@ try {
     & {
         $os = Get-CimInstance Win32_OperatingSystem
         $isServer = ([int]$os.ProductType -ne 1)
-        $featureInstalled = $false
+        # The vmms service exists only where Hyper-V is installed. The feature cmdlets take many seconds and
+        # use DISM, so they only run when it's missing, to give the right answer.
+        $svc = Get-Service -Name vmms -ErrorAction SilentlyContinue
+        $featureInstalled = [bool]$svc
         $featureDetail = ''
         if ($isServer) {
-            $f = Get-WindowsFeature -Name Hyper-V -ErrorAction SilentlyContinue
-            $featureInstalled = [bool]($f -and $f.Installed)
             $featureDetail = 'Install-WindowsFeature -Name Hyper-V -IncludeManagementTools -Restart'
+            if (-not $svc) {
+                $f = Get-WindowsFeature -Name Hyper-V -ErrorAction SilentlyContinue
+                $featureInstalled = [bool]($f -and $f.Installed)
+            }
         } else {
-            $f = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -ErrorAction SilentlyContinue
-            $featureInstalled = [bool]($f -and [string]$f.State -eq 'Enabled')
             $featureDetail = 'Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All'
+            if (-not $svc) {
+                $f = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -ErrorAction SilentlyContinue
+                $featureInstalled = [bool]($f -and [string]$f.State -eq 'Enabled')
+            }
         }
 
-        $svc = Get-Service -Name vmms -ErrorAction SilentlyContinue
         $vmmsRunning = [bool]($svc -and [string]$svc.Status -eq 'Running')
 
         $moduleOk = $false

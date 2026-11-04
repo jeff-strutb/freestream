@@ -5,6 +5,7 @@
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:vm="clr-namespace:GpuPvmManager.App.ViewModels"
     xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    ScrollViewer.CanContentScroll="False"
     Title="Activity">
 
     <Grid Margin="{StaticResource PagePadding}">

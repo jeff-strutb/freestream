@@ -144,10 +144,18 @@ try {
             return [UInt64]0
         }
 
-        $signed = @()
-        if ($A.includeDrivers) {
-            Send-Progress 20 'Reading GPU drivers'
-            $signed = @(Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='DISPLAY'")
+        # The driver store folder for an INF. The registry answers instantly; the folder check proves it.
+        function Get-DriverPackageFolder([string]$Inf) {
+            $db = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\DriverDatabase\DriverInfFiles\$Inf" -ErrorAction SilentlyContinue
+            $name = if ($db) { [string]$db.Active } else { '' }
+            if ($name -and (Test-Path -LiteralPath "$env:SystemRoot\System32\DriverStore\FileRepository\$name")) { return $name }
+            ''
+        }
+
+        $vramCache = @{}
+        function Get-CachedVram([string]$PnpId) {
+            if (-not $vramCache.ContainsKey($PnpId)) { $vramCache[$PnpId] = Get-VramBytes $PnpId }
+            $vramCache[$PnpId]
         }
 
         Send-Progress 40 'Reading partitionable GPUs'
@@ -159,17 +167,37 @@ try {
             $friendly = if ($dev) { [string]$dev.FriendlyName } else { $pnp }
             $drvVersion = ''; $drvDate = $null; $inf = ''; $pkg = ''; $vram = [UInt64]0
             if ($A.includeDrivers) {
-                $drv = $signed | Where-Object { [string]::Equals([string]$_.DeviceID, $pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
-                if ($drv) {
-                    $drvVersion = [string]$drv.DriverVersion
-                    if ($drv.DriverDate) { $drvDate = ([DateTime]$drv.DriverDate).ToString('yyyy-MM-dd') }
-                    $inf = [string]$drv.InfName
+                # Win32_PnPSignedDriver takes many seconds because it reads every driver on the machine.
+                $props = @{}
+                foreach ($p in @(Get-PnpDeviceProperty -InstanceId $pnp -KeyName DEVPKEY_Device_DriverVersion, DEVPKEY_Device_DriverDate, DEVPKEY_Device_DriverInfPath -ErrorAction SilentlyContinue)) {
+                    $props[[string]$p.KeyName] = $p.Data
+                }
+                if ($props['DEVPKEY_Device_DriverInfPath']) {
+                    $drvVersion = [string]$props['DEVPKEY_Device_DriverVersion']
+                    if ($props['DEVPKEY_Device_DriverDate']) { $drvDate = ([DateTime]$props['DEVPKEY_Device_DriverDate']).ToString('yyyy-MM-dd') }
+                    $inf = [string]$props['DEVPKEY_Device_DriverInfPath']
                     if ($inf) {
-                        $wd = Get-WindowsDriver -Online -Driver $inf -ErrorAction SilentlyContinue | Select-Object -First 1
-                        if ($wd -and $wd.OriginalFileName) { $pkg = Split-Path -Leaf (Split-Path -Parent ([string]$wd.OriginalFileName)) }
+                        # DISM is slow and fails with 0xc0040009 if another process is using it, so the app
+                        # passes what it already knows and each driver is only looked up once.
+                        $known = if ($A.knownPackages) { $A.knownPackages.PSObject.Properties["$inf|$drvVersion"] } else { $null }
+                        if ($known) { $pkg = [string]$known.Value }
+                        else { $pkg = Get-DriverPackageFolder $inf }
+                        if (-not $pkg) {
+                            for ($try = 1; ; $try++) {
+                                try {
+                                    $wd = Get-WindowsDriver -Online -Driver $inf -ErrorAction SilentlyContinue | Select-Object -First 1
+                                    break
+                                }
+                                catch {
+                                    if ($try -ge 4) { throw }
+                                    Start-Sleep -Seconds 3
+                                }
+                            }
+                            if ($wd -and $wd.OriginalFileName) { $pkg = Split-Path -Leaf (Split-Path -Parent ([string]$wd.OriginalFileName)) }
+                        }
                     }
                 }
-                $vram = Get-VramBytes $pnp
+                $vram = Get-CachedVram $pnp
             }
             [void]$gpus.Add([ordered]@{
                 instancePath         = $path
@@ -230,7 +258,7 @@ try {
                 assignedVmId          = if ($vm) { [string]$vm.Id } else { $null }
                 assignedVmName        = if ($vm) { [string]$vm.Name } else { $null }
                 vendorSoftwareVersion = [string](Get-ClassValue $dev.InstanceId 'RadeonSoftwareVersion')
-                vramBytes             = if ($A.includeDrivers) { U64 (Get-VramBytes $iid) } else { '0' }
+                vramBytes             = if ($A.includeDrivers) { U64 (Get-CachedVram $iid) } else { '0' }
             })
         }
         # Dismounted for DDA: no longer display devices on the host.

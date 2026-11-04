@@ -38,6 +38,22 @@ public static class UnattendBuilder
         "del /f /q \"%WINDIR%\\System32\\Sysprep\\unattend.xml\" >nul 2>&1\r\n" +
         "del /f /q \"%~f0\"\r\n";
 
+    /// <summary>
+    /// SetupComplete.cmd, setting a static address first when there is one. It finds the network adapter itself
+    /// rather than relying on its name, and the values come from <see cref="StaticIp.Parse"/>, so they're plain IPv4.
+    /// </summary>
+    public static string SetupComplete(StaticIp? ip)
+    {
+        if (ip is null) return SetupCompleteCmd;
+        var dns = string.Join(',', ip.Dns.Select(d => $"'{d}'"));
+        var script = "$n = Get-NetAdapter -Physical | Select-Object -First 1; "
+                     + "Set-NetIPInterface -InterfaceIndex $n.ifIndex -AddressFamily IPv4 -Dhcp Disabled; "
+                     + $"New-NetIPAddress -InterfaceIndex $n.ifIndex -IPAddress '{ip.Address}' -PrefixLength {ip.PrefixLength} -DefaultGateway '{ip.Gateway}'; "
+                     + $"Set-DnsClientServerAddress -InterfaceIndex $n.ifIndex -ServerAddresses {dns}";
+        var line = $"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"{script}\" >nul 2>&1\r\n";
+        return SetupCompleteCmd.Replace("@echo off\r\n", "@echo off\r\n" + line);
+    }
+
     public static string Build(UnattendOptions o)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(o.AdminName);

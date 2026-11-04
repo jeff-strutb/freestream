@@ -54,13 +54,17 @@ public partial class App : Application
         services.AddTransient<VmDetailsViewModel>();
         services.AddTransient<NewVmViewModel>();
         services.AddTransient<HostViewModel>();
+        services.AddTransient<OsLibraryViewModel>();
+        services.AddTransient<OsLibraryPage>();
         services.AddTransient<ActivityViewModel>();
         services.AddTransient<SettingsViewModel>();
 
         // NavigationView creates pages through the service provider.
         services.AddTransient<VirtualMachinesPage>();
         services.AddTransient<VmDetailsPage>();
-        services.AddTransient<NewVmPage>();
+        // Normally a fresh form; while a run is going, the page showing it.
+        services.AddTransient(sp => sp.GetRequiredService<ShellState>().ActiveNewVmPage as NewVmPage
+                                    ?? new NewVmPage(sp.GetRequiredService<NewVmViewModel>(), sp.GetRequiredService<ShellState>()));
         services.AddTransient<HostPage>();
         services.AddTransient<ActivityPage>();
         services.AddTransient<SettingsPage>();

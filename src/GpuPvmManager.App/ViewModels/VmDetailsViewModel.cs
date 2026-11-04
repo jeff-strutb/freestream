@@ -97,8 +97,11 @@ public partial class VmDetailsViewModel(
     public bool HasGpu => Vm?.Gpu is not null;
     public bool HasGpuSelected => SelectedGpu?.Gpu is not null;
 
-    public double MaxProcessors => Host?.LogicalProcessors ?? 2;
-    public double MaxMemoryGB => Host is null ? 4 : Math.Floor((Host.TotalMemoryBytes - Math.Min(Host.TotalMemoryBytes, settings.Current.HostMemoryReserveBytes)) / (double)ProvenRules.GiB);
+    // Never below the VM's own value: a NumberBox clamps to its maximum and writes that back into the edit.
+    public double MaxProcessors => Math.Max(Host?.LogicalProcessors ?? 2, Vm?.ProcessorCount ?? 2);
+    public double MaxMemoryGB => Math.Max(
+        Host is null ? 4 : Math.Floor((Host.TotalMemoryBytes - Math.Min(Host.TotalMemoryBytes, settings.Current.HostMemoryReserveBytes)) / (double)ProvenRules.GiB),
+        Vm is null ? 4 : Math.Ceiling(Vm.StartupMemoryBytes / (double)ProvenRules.GiB));
 
     public string ProcessorCaption
     {
@@ -180,17 +183,28 @@ public partial class VmDetailsViewModel(
     {
         _ui = Dispatcher.CurrentDispatcher;
         _vmId = vmId;
-        IsLoading = true;
         Error = null;
+        // Show what's known straight away; the live read replaces it.
+        var cached = shell.Snapshot?.Vms.FirstOrDefault(v => v.Id == vmId);
+        if (cached is not null)
+        {
+            Snapshot = shell.Snapshot;
+            Host = Snapshot!.Host;
+            Vm = cached;
+            ResetEdits();
+        }
+        else IsLoading = true;
         try
         {
-            var snap = await shell.RefreshAsync(includeDrivers: true);
+            var snap = await shell.RefreshAsync(includeDrivers: shell.Snapshot is null);
             Snapshot = snap;
             Host = snap.Host;
             var listed = snap.Vms.FirstOrDefault(v => v.Id == vmId) ?? throw new InvalidOperationException("The virtual machine no longer exists.");
             // Off VM: confirm driver status from the guest manifest (read-only mount).
             Vm = await inventory.LoadVmAsync(vmId, snap.Host, readGuest: listed.IsOff && listed.Gpu is not null);
-            ResetEdits();
+            // Keep anything typed while the live read ran.
+            if (cached is null || !IsDirty) ResetEdits();
+            else NotifyAll();
         }
         catch (Exception ex)
         {
@@ -206,6 +220,9 @@ public partial class VmDetailsViewModel(
     {
         if (Vm is null || Host is null) return;
         _loadingValues = true;
+        // Before the values: a stale maximum would clamp them.
+        OnPropertyChanged(nameof(MaxProcessors));
+        OnPropertyChanged(nameof(MaxMemoryGB));
         ProcessorCount = Vm.ProcessorCount;
         StartupMemoryGB = Math.Round(Vm.StartupMemoryBytes / (double)ProvenRules.GiB);
         GpuChoices.Clear();
@@ -226,12 +243,14 @@ public partial class VmDetailsViewModel(
         NotifyAll();
     }
 
+    public string IssuesTitle => Issues.Count == 1 ? "1 issue on this virtual machine" : $"{Issues.Count} issues on this virtual machine";
+
     private void NotifyAll()
     {
         foreach (var p in new[]
                  {
                      nameof(Name), nameof(StateText), nameof(StateSymbol), nameof(IsOff), nameof(IsRunning), nameof(CanStart),
-                     nameof(CanStop), nameof(HasIssues), nameof(HasGpu), nameof(MaxProcessors), nameof(MaxMemoryGB),
+                     nameof(CanStop), nameof(HasIssues), nameof(IssuesTitle), nameof(HasGpu), nameof(MaxProcessors), nameof(MaxMemoryGB),
                      nameof(ProcessorCaption), nameof(MemoryCaption), nameof(AllocationCaption), nameof(DriverStatusText),
                      nameof(DriverDetail), nameof(CanCopyDrivers), nameof(CanSyncWhileRunning), nameof(CopyDriversLabel),
                      nameof(GpuDetails), nameof(AdvancedSummary), nameof(ShowTurnOffToApply),

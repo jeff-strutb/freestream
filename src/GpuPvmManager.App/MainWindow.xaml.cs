@@ -29,6 +29,49 @@ public partial class MainWindow : FluentWindow
         AppTitleBar.Title = $"GPU-P VM Manager · {Environment.MachineName}";
         Nav.SetServiceProvider(_sp);
         _sp.GetRequiredService<IContentDialogService>().SetDialogHost(DialogHost);
+        _sp.GetRequiredService<ShellState>().CreateStatusChanged += (_, status) => ShowCreateStatus(status);
+    }
+
+    private CreateStatus? _create;
+
+    private void ShowCreateStatus(CreateStatus s)
+    {
+        _create = s;
+        var running = s.Phase == CreatePhase.Running;
+        CreateBar.Severity = s.Phase switch
+        {
+            CreatePhase.Succeeded => InfoBarSeverity.Success,
+            CreatePhase.Failed => InfoBarSeverity.Error,
+            _ => InfoBarSeverity.Informational,
+        };
+        CreateBar.Title = s.Phase switch
+        {
+            CreatePhase.Succeeded => $"{s.Name} is ready",
+            CreatePhase.Failed => $"{s.Name} wasn't created",
+            _ => $"Creating {s.Name}",
+        };
+        CreateBar.Message = running ? $"{s.Text} Keep this app open until it finishes." : s.Text;
+        CreateBar.IsClosable = !running;
+        CreateProgress.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        CreateProgress.Value = s.Percent;
+        CreateButton.Content = s.Phase switch
+        {
+            CreatePhase.Succeeded => "Open Virtual Machine",
+            CreatePhase.Failed => "View Details",
+            _ => "View Progress",
+        };
+        CreateBar.IsOpen = true;
+    }
+
+    private void CreateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_create is null) return;
+        if (_create.Phase == CreatePhase.Succeeded)
+        {
+            CreateBar.IsOpen = false;
+            NavigateTo(typeof(VmDetailsPage), _create.VmId);
+        }
+        else NavigateTo(typeof(NewVmPage));
     }
 
     /// <summary>Opens a page; for VmDetailsPage the VM is passed through ShellState.SelectedVmId.</summary>
@@ -47,6 +90,7 @@ public partial class MainWindow : FluentWindow
     private async Task StartupAsync()
     {
         StartupBar.IsOpen = false;
+        StartupProgressBar.Message = "Checking Hyper-V";
         StartupProgressBar.IsOpen = true;
         try
         {
@@ -66,6 +110,7 @@ public partial class MainWindow : FluentWindow
             var interrupted = await _sp.GetRequiredService<VmOperations>().RecoverAsync();
             ShowRecovery(interrupted.FirstOrDefault(o => o.Kind != OperationKinds.HostDriverUpdate));
 
+            StartupProgressBar.Message = "Reading the host and virtual machines";
             Nav.Navigate(typeof(VirtualMachinesPage));
 
             var shell = _sp.GetRequiredService<ShellState>();
@@ -73,6 +118,7 @@ public partial class MainWindow : FluentWindow
             var inventory = _sp.GetRequiredService<InventoryService>();
             shell.DriverChanges = inventory.DetectDriverChanges(snap.Host);
             ShowDriverChanges(snap);
+            StartupProgressBar.IsOpen = false;
 
             // A driver update the app restarted for, or first-run setup (after the window has painted).
             await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);

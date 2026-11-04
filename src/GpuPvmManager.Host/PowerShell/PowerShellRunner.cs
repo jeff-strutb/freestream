@@ -34,12 +34,33 @@ public sealed class ScriptFailedException(string script, ScriptError error, stri
 public sealed class PowerShellRunner(ScriptCatalog catalog, AppPaths paths, ILogger<PowerShellRunner> log)
 {
     private static readonly SemaphoreSlim WriteGate = new(1, 1);
+    private static readonly SemaphoreSlim DismGate = new(1, 1);
     private const int MaxLoggedResultChars = 8192;
 
     /// <summary>After cancellation, how long a script gets to stop at its next step boundary before the process tree is killed.</summary>
     public TimeSpan CancelGracePeriod { get; init; } = TimeSpan.FromSeconds(60);
 
     public string PowerShellPath { get; init; } = AppPaths.PowerShellExe;
+
+    /// <summary>A script holding the DISM gate is running, such as a Windows deploy, which takes minutes.</summary>
+    public static bool DismBusy => DismGate.CurrentCount == 0;
+
+    /// <summary>
+    /// DISM refuses to initialize while another process is using it (0xc0040009), so every script that uses it runs
+    /// through here, one at a time.
+    /// </summary>
+    public async Task<T> WithDismAsync<T>(Func<Task<T>> run, CancellationToken ct = default)
+    {
+        await DismGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await run().ConfigureAwait(false);
+        }
+        finally
+        {
+            DismGate.Release();
+        }
+    }
 
     public async Task<T> RunAsync<T>(string script, object args, ScriptAccess access,
         IProgress<ScriptProgress>? progress = null, CancellationToken ct = default)

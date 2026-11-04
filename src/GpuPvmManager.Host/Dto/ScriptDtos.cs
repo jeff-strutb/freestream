@@ -1,5 +1,8 @@
 namespace GpuPvmManager.Host.Dto;
 
+/// <summary>A running install, as Hyper-V sees it. DiskBytes is a string, like every ulong from a script.</summary>
+public sealed record InstallStatusDto(string State, string DiskBytes, int CpuUsage);
+
 // Shapes of the JSON each script returns in "data". ulong values arrive as decimal strings.
 
 public sealed record PrerequisitesDto(

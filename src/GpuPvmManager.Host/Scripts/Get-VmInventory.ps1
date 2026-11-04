@@ -115,10 +115,11 @@ try {
                 [ordered]@{ locationPath = [string]$_.LocationPath; instanceId = (([string]$_.InstanceID) -replace '^PCIP\\', 'PCI\').ToUpperInvariant(); name = [string]$_.Name }
             })
             $sec = Get-VMSecurity -VM $vm -ErrorAction SilentlyContinue
-            $gsi = Get-VMIntegrationService -VM $vm -ErrorAction SilentlyContinue |
+            $services = @(Get-VMIntegrationService -VM $vm -ErrorAction SilentlyContinue)
+            $gsi = $services |
                 Where-Object { ([string]$_.Id).ToUpperInvariant().EndsWith($gsiGuid) -or $_.Name -eq 'Guest Service Interface' } |
                 Select-Object -First 1
-            $ics = @(Get-VMIntegrationService -VM $vm -ErrorAction SilentlyContinue | ForEach-Object {
+            $ics = @($services | ForEach-Object {
                 [ordered]@{ key = (([string]$_.Id) -split '\\')[-1].ToUpperInvariant(); name = [string]$_.Name; enabled = [bool]$_.Enabled }
             })
             [void]$list.Add([ordered]@{

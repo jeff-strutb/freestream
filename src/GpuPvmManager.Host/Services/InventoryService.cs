@@ -10,8 +10,10 @@ public sealed class InventoryService(HostInventoryService hosts, VmService vms, 
 {
     public async Task<InventorySnapshot> LoadAsync(bool includeDrivers = true, CancellationToken ct = default)
     {
+        // Each is its own PowerShell process that loads the Hyper-V module, so neither waits for the other.
+        var readVms = vms.ReadVmsAsync(ct);
         var host = await hosts.GetHostAsync(includeDrivers, ct).ConfigureAwait(false);
-        var list = await vms.GetVmsAsync(host, ct).ConfigureAwait(false);
+        var list = vms.ToVms(await readVms.ConfigureAwait(false), host);
         host = HostInventoryService.WithCommitted(host, list);
         return new InventorySnapshot(host, list, DateTimeOffset.UtcNow);
     }

@@ -34,7 +34,7 @@ Requires the .NET 10 SDK. Every project builds on macOS, Linux and Windows (`Ena
 self-contained Windows app publishes from any of them. Only the MSI needs Windows: WiX runs only there.
 
 ```bash
-./build.sh             # macOS/Linux: build the solution, publish artifacts/publish/GpuPvmManager.exe
+./build.sh             # macOS/Linux: build the solution, publish the single file artifacts/publish/GpuPvmManager.exe
 ```
 
 ```powershell

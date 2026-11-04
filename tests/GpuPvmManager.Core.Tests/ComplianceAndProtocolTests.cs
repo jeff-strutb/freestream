@@ -9,6 +9,16 @@ namespace GpuPvmManager.Core.Tests;
 
 public class ComplianceTests
 {
+    [Theory]
+    [InlineData(DriverSyncStatus.CantRead, "GPU driver hasn't been checked")]
+    [InlineData(DriverSyncStatus.NeverSynced, "Drivers: Never synced")]
+    [InlineData(DriverSyncStatus.HostDriverUpdated, "Drivers: Host driver updated")]
+    public void Each_driver_status_names_its_own_problem(DriverSyncStatus status, string title)
+    {
+        var issue = Assert.Single(ComplianceChecker.Check(TestData.JulianPc() with { DriverStatus = status }, TestData.Host()));
+        Assert.Equal(title, issue.Title);
+    }
+
     [Fact]
     public void JulianPC_as_built_by_the_original_scripts_is_compliant() =>
         Assert.Empty(ComplianceChecker.Check(TestData.JulianPc(), TestData.Host()));

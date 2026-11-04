@@ -131,7 +131,31 @@ SteamOS was investigated and dropped. Valve's only image is a Steam Deck recover
 `/dev/nvme0n1`, and its `linux-neptune` kernel (3.8.14) has no Hyper-V support (`CONFIG_HYPERV` off), so it can't
 see a Gen 2 disk or a partitioned or dedicated GPU, both of which arrive over VMBus.
 
+New VM can set a static IPv4 address (address, subnet, gateway, DNS) instead of DHCP on a connected switch. It's
+applied by the automatic install only. Windows: SetupComplete.cmd, which finds the adapter itself. Ubuntu: netplan in
+`autoinstall.network`. Debian: `netcfg` preseed keys. Fedora and RHEL: the kickstart `network` line. openSUSE: `ifcfg=`
+for linuxrc, carried over by `keep_install_network`. A Linux guest's address is recorded, so SSH setup doesn't ask for it.
+
+Progress during a Linux install comes from the installer itself where it can: Ubuntu's autoinstall sends its events to
+COM1 (`early-commands`), the host reads the VM's named pipe, and the app shows the step. Debian, Fedora and openSUSE
+don't report yet, so they show disk bytes written and CPU from Hyper-V. A VM being set up shows Installing, and its
+settings stay closed until the run ends.
+
+Available OS's lists saved ISOs and what can be downloaded. Downloads stay in `%ProgramData%\GpuPvmManager\isos`, verified
+against the published SHA-256, so an OS downloads once; New VM can delete one after the install instead. Add ISO... remembers
+the user's own file where it is, which is how Windows gets in: Microsoft has no permanent public Windows 11 link. Full ISOs
+are preferred because copying from disc is far faster than the package manager: Ubuntu Desktop, Debian DVD-1, openSUSE
+DVD, Fedora Server DVD. Fedora Workstation stays on netinst: its Live ISO has no install tree, so no kickstart.
+
+New VM has a Secure Boot switch, off by default for Windows and Linux. This replaces always turning it on at creation.
+Add ISO... checks each ISO: installs silently, manual install (with the reason), or refused if it has no UEFI boot files.
+The switch is disabled for an ISO with an unsigned loader, so it stays off.
+
 Open, needs a host:
+- [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy.
+- [ ] Ubuntu Desktop ISO with CIDATA and `autoinstall`. The docs say Desktop supports autoinstall; it's untested here.
+- [ ] Ubuntu's journal stream over COM1 with Secure Boot on. If nothing arrives, the app falls back to the disk figure.
+- [ ] Static IP in each guest. openSUSE's `ifcfg=eth0=address/prefix,gateway,dns` form is from memory, not the guide.
 - [ ] First end-to-end run of each installer in a Hyper-V VM. Nothing has booted yet.
 - [ ] openSUSE NET: `install=` isn't set; the docs don't say whether AutoYaST defaults to the online repository.
 - [ ] Ubuntu Desktop ISOs are detected as Subiquity; autoinstall from CIDATA is unproven there. The app downloads Server.

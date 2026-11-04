@@ -14,7 +14,7 @@ public partial class ErrorBar : UserControl
     {
         InitializeComponent();
         // The InfoBar's close button sets IsOpen to false; clear the error so the same error can show again.
-        DependencyPropertyDescriptor.FromProperty(Wpf.Ui.Controls.InfoBar.IsOpenProperty, typeof(Wpf.Ui.Controls.InfoBar))
+        DependencyPropertyDescriptor.FromProperty(Banner.IsOpenProperty, typeof(Banner))
             .AddValueChanged(Bar, (_, _) => { if (!Bar.IsOpen && Error is not null) SetCurrentValue(ErrorProperty, null); });
     }
 

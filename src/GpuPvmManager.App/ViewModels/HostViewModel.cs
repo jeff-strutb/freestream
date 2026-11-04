@@ -85,7 +85,9 @@ public partial class HostViewModel(ShellState shell, PolicyService policy, Dialo
     public async Task StartAsync()
     {
         _ui = Dispatcher.CurrentDispatcher;
-        await LoadAsync(includeDrivers: true);
+        // Show what's known straight away; the live read replaces it.
+        if (shell.Snapshot is { } known) Apply(known);
+        await LoadAsync(includeDrivers: shell.Snapshot is null, quiet: shell.Snapshot is not null);
         _timer = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromSeconds(10) };
         _timer.Tick += async (_, _) => { if (!IsBusy && !IsLoading) await LoadAsync(includeDrivers: false, quiet: true); };
         _timer.Start();

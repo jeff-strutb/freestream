@@ -93,10 +93,13 @@ public static class ComplianceChecker
 
         switch (vm.DriverStatus)
         {
+            case DriverSyncStatus.CantRead:
+                issues.Add(new(ComplianceIssueKind.DriverSync, "GPU driver hasn't been checked",
+                    "The app has no record of this guest's driver and can only read its disk while it's off. Shut it down and open this page again to check, or select Fix to copy the host's driver now.", true));
+                break;
             case DriverSyncStatus.HostDriverUpdated:
             case DriverSyncStatus.DifferentGpu:
             case DriverSyncStatus.NeverSynced:
-            case DriverSyncStatus.CantRead:
                 issues.Add(new(ComplianceIssueKind.DriverSync, $"Drivers: {DriverSyncEvaluator.Describe(vm.DriverStatus)}",
                     "The guest's GPU driver must match the host driver.", true));
                 break;

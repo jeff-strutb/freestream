@@ -6,6 +6,7 @@
     xmlns:vm="clr-namespace:GpuPvmManager.App.ViewModels"
     xmlns:validation="clr-namespace:GpuPvmManager.Core.Validation;assembly=GpuPvmManager.Core"
     xmlns:controls="clr-namespace:GpuPvmManager.App.Controls"
+    ScrollViewer.CanContentScroll="False"
     Title="Virtual machine">
 
     <Grid>
@@ -47,11 +48,11 @@
                 </StackPanel>
 
                 <controls:ErrorBar Error="{Binding Error}" FixRequested="ErrorBar_FixRequested" />
-                <ui:InfoBar Severity="Success" IsClosable="True" Message="{Binding Notice}"
+                <controls:Banner Severity="Success" IsClosable="True" Message="{Binding Notice}"
                             IsOpen="{Binding HasNotice, Mode=OneWay}" Margin="0,4" />
 
                 <!-- Compliance check -->
-                <ui:InfoBar Severity="Warning" Title="Needs attention" IsClosable="False"
+                <controls:Banner Severity="Warning" Title="{Binding IssuesTitle}" IsClosable="False"
                             IsOpen="{Binding HasIssues, Mode=OneWay}" Margin="0,4">
                     <ItemsControl ItemsSource="{Binding Issues}" Margin="0,0,0,8" Focusable="False">
                         <ItemsControl.ItemTemplate>
@@ -72,9 +73,9 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                </ui:InfoBar>
+                </controls:Banner>
 
-                <ui:InfoBar Severity="Informational" IsClosable="False" IsOpen="{Binding ShowTurnOffToApply, Mode=OneWay}"
+                <controls:Banner Severity="Informational" IsClosable="False" IsOpen="{Binding ShowTurnOffToApply, Mode=OneWay}"
                             Title="Turn off the virtual machine to apply these changes"
                             Message="Apply asks to shut it down first, then restarts it afterwards." Margin="0,4" />
 
@@ -184,7 +185,7 @@
                         </StackPanel>
                     </ui:CardControl.Header>
                     <StackPanel Orientation="Horizontal">
-                        <Slider Value="{Binding AllocationPercent, Mode=TwoWay}" Minimum="5" Maximum="100" SmallChange="5" LargeChange="25"
+                        <Slider Value="{Binding AllocationPercent, Mode=TwoWay}" Minimum="0" Maximum="100" SmallChange="5" LargeChange="25"
                                 TickFrequency="25" TickPlacement="BottomRight" Width="240" VerticalAlignment="Center"
                                 AutomationProperties.Name="GPU allocation percent" />
                         <TextBlock Text="{Binding AllocationPercent, StringFormat={}{0:0}%}" VerticalAlignment="Center" MinWidth="44" Margin="12,0,0,0"
