@@ -153,6 +153,18 @@ public static class LinuxGuestPlan
     /// </summary>
     public static string? BuildVulkan(LinuxFamily f) => f == LinuxFamily.Debian ? DznBuildScript.Replace("\r\n", "\n", StringComparison.Ordinal) : null;
 
+    /// <summary>
+    /// What Dozen's configure used in a successful build of Mesa 26.0.8 on Ubuntu 26.04 (its meson log), instead of
+    /// `build-dep mesa`, which adds over 1 GB of LLVM, Clang and Rust that this build disables. A compiler and dpkg-dev
+    /// come from the packages step. A release without one of these is left for configure to report by name.
+    /// </summary>
+    private const string DznBuildDependencies =
+        "meson ninja-build pkgconf bison flex python3-mako python3-yaml glslang-tools spirv-tools spirv-tools-dev " +
+        "directx-headers-dev libdisplay-info-dev libdrm-dev libelf-dev libexpat1-dev libzstd-dev zlib1g-dev " +
+        "libwayland-dev libwayland-bin wayland-protocols " +
+        "libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev " +
+        "libxcb-sync-dev libxcb-xfixes0-dev libxrandr-dev libxshmfence-dev";
+
     private const string DznBuildScript = $$"""
         #!/bin/bash
         set -euo pipefail
@@ -173,7 +185,11 @@ public static class LinuxGuestPlan
         $APT update -qq
 
         echo '=== dependencies'
-        $APT build-dep -y -q mesa
+        PKGS=()
+        for p in {{DznBuildDependencies}}; do
+          if apt-cache show "$p" >/dev/null 2>&1; then PKGS+=("$p"); fi
+        done
+        $APT install -y -q --no-install-recommends "${PKGS[@]}"
         $APT install -y -q vulkan-tools
 
         echo '=== source'

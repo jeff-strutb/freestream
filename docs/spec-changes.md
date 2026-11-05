@@ -168,9 +168,13 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   Wayland through `gpu-run` with `--winsys wayland` at 800x600: score 1756, every scene between 1594 and 1834 FPS. Those
   light scenes barely change the score, so this isn't a measure of heavy GPU work, and the full set hasn't run on X. Like
   D3D12 it's reached through interactive shells and `gpu-run`. Full Vulkan needs a dedicated GPU.
-- [ ] Guest-side check of Vulkan setup on a clean guest, and its build time. Fix ran the setup on Ubuntu 26.04
-  (StrutB-Dev1, 7900 XTX) after /opt/mesa-dzn was removed, and reported OpenGL and Vulkan 1.2. New VM then worked end to
-  end on a new Ubuntu guest (run on the host 2026-11-05). The new guest's driver, build log and timing haven't been read.
+- [x] Vulkan setup through New VM on a clean Ubuntu 26.04.1 guest on a 7900 XTX (2026-11-05, read in the guest): Vulkan
+  1.2.335 on Dozen, OpenGL on D3D12, address report removed, no temporary source lists left. The Vulkan step took about
+  55 s by the guest's clock, including its dependencies; the guest's clock hasn't been checked against the host's.
+- [x] The smaller Vulkan dependency list on that guest. Setup installs the packages from a successful build's meson log
+  instead of `build-dep mesa` (173 packages, at least 1.3 GB, over 1 GB of it LLVM, Clang and Rust): 47 packages, 73 MB,
+  none of the listed ones skipped. valgrind and libsensors were absent and the build still worked.
+- [ ] The dependency list on Debian and other Ubuntu releases. If their Mesa needs something else, configure names it.
 - [ ] Vulkan on Debian, and on Fedora, Arch and openSUSE, where the app doesn't build it yet and says so.
 - [ ] Address report over COM1, and the whole GPU step in the install flow, on anything but Ubuntu. Ubuntu worked once.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy.
