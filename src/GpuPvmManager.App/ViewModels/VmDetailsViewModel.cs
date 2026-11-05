@@ -56,6 +56,13 @@ public partial class VmDetailsViewModel(
         : "";
     public bool CanDedicate => Host?.SupportsDedicatedGpus == true && Vm is { Gpu: null, Dedicated: null };
     public bool CanSetUpLinuxGpu => IsLinux && HasGpu;
+    // Recorded when a setup runs to its end, which includes one that reports a problem, so this means "has run", not "works".
+    private GuestProfile? LinuxProfile => Vm is null ? null : profiles.Get(Vm.Id);
+    public bool LinuxGpuSetUpRan => LinuxProfile?.DxgkrnlBranch is not null;
+    public string LinuxGpuSetupTitle => LinuxGpuSetUpRan ? "GPU setup has run in Linux" : "Set up the GPU in Linux";
+    public string LinuxGpuSetupDetail => LinuxProfile is { DxgkrnlBranch: { } branch } p
+        ? $"dxgkrnl from {branch}, WSL {p.WslVersion}. Run it again if a step failed or the GPU stops working."
+        : "Builds dxgkrnl and the Vulkan driver, installs the D3D12 libraries and Mesa, and copies the host driver, over SSH.";
     public bool ShowPartitionControls => !IsDedicated;
 
     partial void OnSelectedGuestOsChanged(string value)
@@ -294,7 +301,8 @@ public partial class VmDetailsViewModel(
                      nameof(DriverDetail), nameof(CanCopyDrivers), nameof(CanSyncWhileRunning), nameof(CopyDriversLabel),
                      nameof(GpuDetails), nameof(AdvancedSummary), nameof(ShowTurnOffToApply),
                      nameof(IsLinux), nameof(IsDedicated), nameof(DedicatedText), nameof(DedicatedDetail), nameof(CanDedicate),
-                     nameof(CanSetUpLinuxGpu), nameof(ShowPartitionControls),
+                     nameof(CanSetUpLinuxGpu), nameof(LinuxGpuSetUpRan), nameof(LinuxGpuSetupTitle), nameof(LinuxGpuSetupDetail),
+                     nameof(ShowPartitionControls),
                  })
             OnPropertyChanged(p);
     }

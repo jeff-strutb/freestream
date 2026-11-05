@@ -211,11 +211,16 @@
                     <ui:CardControl.Icon><ui:SymbolIcon Symbol="Code24" /></ui:CardControl.Icon>
                     <ui:CardControl.Header>
                         <StackPanel>
-                            <TextBlock Text="Set up the GPU in Linux" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                            <TextBlock Text="Builds dxgkrnl and the Vulkan driver, installs the D3D12 libraries and Mesa, and copies the host driver, over SSH." Style="{StaticResource Caption}" />
+                            <TextBlock Text="{Binding LinuxGpuSetupTitle}" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock Text="{Binding LinuxGpuSetupDetail}" Style="{StaticResource Caption}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <ui:Button Content="Set Up GPU in Linux…" Command="{Binding SetUpLinuxGpuCommand}" Appearance="Primary" />
+                    <Grid>
+                        <ui:Button Content="Set Up GPU in Linux…" Command="{Binding SetUpLinuxGpuCommand}" Appearance="Primary"
+                                   Visibility="{Binding LinuxGpuSetUpRan, Converter={StaticResource InverseBoolToVisibility}}" />
+                        <ui:Button Content="Set Up Again…" Command="{Binding SetUpLinuxGpuCommand}"
+                                   Visibility="{Binding LinuxGpuSetUpRan, Converter={StaticResource BoolToVisibility}}" />
+                    </Grid>
                 </ui:CardControl>
                 <ui:CardControl Style="{StaticResource Card}" IsEnabled="{Binding HasGpu}">
                     <ui:CardControl.Header>

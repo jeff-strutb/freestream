@@ -164,16 +164,20 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
 - [ ] Programs started from the desktop still render on the CPU unless started with `gpu-run`.
 - [ ] Vulkan is limited. Setup builds Mesa's Dozen driver (dzn) from the distribution's source into /opt/mesa-dzn, because
   Ubuntu doesn't ship it. On a 7900 XTX it offers Vulkan 1.2, not conformant, with no tessellation, transform feedback or
-  robustness2. vkcube runs on Wayland and vkmark's clear scene on X and Wayland; vkmark's other scenes haven't run. Like
+  robustness2. vkcube runs on Wayland and vkmark's clear scene on X and Wayland. vkmark's full default set ran once on
+  Wayland through `gpu-run` with `--winsys wayland` at 800x600: score 1756, every scene between 1594 and 1834 FPS. Those
+  light scenes barely change the score, so this isn't a measure of heavy GPU work, and the full set hasn't run on X. Like
   D3D12 it's reached through interactive shells and `gpu-run`. Full Vulkan needs a dedicated GPU.
-- [ ] Vulkan setup through the app. The build was run by hand; the app's script hasn't run yet.
+- [ ] Guest-side check of Vulkan setup on a clean guest, and its build time. Fix ran the setup on Ubuntu 26.04
+  (StrutB-Dev1, 7900 XTX) after /opt/mesa-dzn was removed, and reported OpenGL and Vulkan 1.2. New VM then worked end to
+  end on a new Ubuntu guest (run on the host 2026-11-05). The new guest's driver, build log and timing haven't been read.
 - [ ] Vulkan on Debian, and on Fedora, Arch and openSUSE, where the app doesn't build it yet and says so.
-- [ ] Address report over COM1, and the whole GPU step in the install flow.
+- [ ] Address report over COM1, and the whole GPU step in the install flow, on anything but Ubuntu. Ubuntu worked once.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy.
 - [ ] Ubuntu Desktop ISO with CIDATA and `autoinstall`. The docs say Desktop supports autoinstall; it's untested here.
 - [ ] Ubuntu's journal stream over COM1 with Secure Boot on. If nothing arrives, the app falls back to the disk figure.
 - [ ] Static IP in each guest. openSUSE's `ifcfg=eth0=address/prefix,gateway,dns` form is from memory, not the guide.
-- [ ] First end-to-end run of each installer in a Hyper-V VM. Nothing has booted yet.
+- [ ] First end-to-end run of each installer other than Ubuntu Server in a Hyper-V VM. Ubuntu's silent install has booted on real hardware.
 - [ ] openSUSE NET: `install=` isn't set; the docs don't say whether AutoYaST defaults to the online repository.
 - [ ] Ubuntu Desktop ISOs are detected as Subiquity; autoinstall from CIDATA is unproven there. The app downloads Server.
 - [ ] Patched GRUB menus under Secure Boot with the Microsoft UEFI CA template.
