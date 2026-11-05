@@ -34,7 +34,9 @@ public static class OsIdentifier
             return iso.Exists("sources/install.wim") || iso.Exists("sources/install.esd")
                 ? new OsCheck(kind, name, OsInstall.Silent, "", unsigned)
                 : new OsCheck(kind, name, OsInstall.Manual, "It has no Windows image for the app to apply, so it will be attached for you to install by hand.", unsigned);
-        return linux!.CanInstallSilently
+        if (linux!.Installer == LinuxInstaller.Refused)
+            return new OsCheck(kind, name, OsInstall.Unusable, linux.Reason, unsigned);
+        return linux.CanInstallSilently
             ? new OsCheck(kind, name, OsInstall.Silent, "", unsigned)
             : new OsCheck(kind, name, OsInstall.Manual, linux.Reason, unsigned);
     }

@@ -110,22 +110,23 @@ Replaces "manual install only" above. Both operating systems install with no pro
 chosen in New virtual machine. Windows gets an offline local administrator (answer file; no Microsoft account).
 Linux gets a sudo account, stored only as a SHA-512 crypt hash, on a seed ISO deleted after the install.
 
-The app downloads Ubuntu LTS (Server ISO), Debian netinst, Fedora Everything netinst and openSUSE Tumbleweed NET
-from each publisher's release feed and verifies the published SHA-256. A user's own ISO is identified from its
+The app downloads Ubuntu LTS and Debian from each publisher's release feed and verifies the published SHA-256. A user's own ISO is identified from its
 contents. Hyper-V can't pass kernel options, so:
 
 | Installer | Answer file on the seed ISO | Boot menu | Evidence |
 |---|---|---|---|
 | Ubuntu (Subiquity) | `user-data`, label CIDATA | Patched copy: adds `autoinstall`, or it prompts before wiping | Canonical docs; real 24.04.5 and 26.04.1 ISOs |
 | Debian (d-i) | `preseed.img` (cpio with `/preseed.cfg`), GRUB loads it as a second initrd | Patched copy | Debian guide (initrd preseed); real 13.7 ISO |
-| Fedora, RHEL family (Anaconda) | `ks.cfg`, label OEMDRV | Unmodified | The `LABEL=OEMDRV` rule and `fetch-kickstart-disk` in Fedora 45's initrd |
-| openSUSE (AutoYaST) | `autoinst.xml`, label OEMDRV | Patched copy, including the copy in the EFI image | openSUSE guide; real NET ISO |
 
 The seed is a DVD, so an installer can't choose it as the target disk. The patch pads the new menu to the old
 file's exact length, so no ISO structure changes; the original ISO is never touched. Each installer powers the VM
 off when it finishes, which is the app's signal. It then removes both DVD drives, boots from the disk, and fails if
-the disk is under 1 GB. Stays manual, with the reason shown: any ISO without one of these installers (Arch, Linux
-Mint and other live installers, Fedora Workstation Live, Agama-based openSUSE images).
+the disk is under 1 GB. Stays manual, with the reason shown: any other ISO the app doesn't refuse, such as Linux Mint
+and other live installers.
+
+Supported distributions are limited to those the app can build the GPU drivers on (Jeff, 2026-11-05): Ubuntu and Debian.
+This replaces the Fedora, RHEL-family, openSUSE and Arch support above and in earlier notes. Their downloads and answer
+files are gone, and Add ISO... refuses their ISOs. Debian stays until a run shows whether it can build them.
 
 SteamOS was investigated and dropped. Valve's only image is a Steam Deck recovery image; its installer hard-codes
 `/dev/nvme0n1`, and its `linux-neptune` kernel (3.8.14) has no Hyper-V support (`CONFIG_HYPERV` off), so it can't
@@ -133,27 +134,30 @@ see a Gen 2 disk or a partitioned or dedicated GPU, both of which arrive over VM
 
 New VM can set a static IPv4 address (address, subnet, gateway, DNS) instead of DHCP on a connected switch. It's
 applied by the automatic install only. Windows: SetupComplete.cmd, which finds the adapter itself. Ubuntu: netplan in
-`autoinstall.network`. Debian: `netcfg` preseed keys. Fedora and RHEL: the kickstart `network` line. openSUSE: `ifcfg=`
-for linuxrc, carried over by `keep_install_network`. A Linux guest's address is recorded, so SSH setup doesn't ask for it.
+`autoinstall.network`. Debian: `netcfg` preseed keys. A Linux guest's address is recorded, so SSH setup doesn't ask for it.
 
 Progress during a Linux install comes from the installer itself where it can: Ubuntu's autoinstall sends its events to
-COM1 (`early-commands`), the host reads the VM's named pipe, and the app shows the step. Debian, Fedora and openSUSE
-don't report yet, so they show disk bytes written and CPU from Hyper-V. A VM being set up shows Installing, and its
+COM1 (`early-commands`), the host reads the VM's named pipe, and the app shows the step. Debian doesn't report yet, so it
+shows disk bytes written and CPU from Hyper-V. A VM being set up shows Installing, and its
 settings stay closed until the run ends.
 
 Available OS's lists saved ISOs and what can be downloaded. Downloads stay in `%ProgramData%\GpuPvmManager\isos`, verified
 against the published SHA-256, so an OS downloads once; New VM can delete one after the install instead. Add ISO... remembers
 the user's own file where it is, which is how Windows gets in: Microsoft has no permanent public Windows 11 link. Full ISOs
-are preferred because copying from disc is far faster than the package manager: Ubuntu Desktop, Debian DVD-1, openSUSE
-DVD, Fedora Server DVD. Fedora Workstation stays on netinst: its Live ISO has no install tree, so no kickstart.
+are preferred because copying from disc is far faster than the package manager: Ubuntu Desktop and Debian DVD-1.
 
 New VM has a Secure Boot switch, off by default for Windows and Linux. This replaces always turning it on at creation.
-Add ISO... checks each ISO: installs silently, manual install (with the reason), or refused if it has no UEFI boot files.
+Add ISO... checks each ISO: installs silently, manual install (with the reason), or refused if it has no UEFI boot files or
+is a distribution the app can't build the GPU drivers on.
 The switch is disabled for an ISO with an unsigned loader, so it stays off.
 
 An automatic Linux install now continues into GPU setup with the account it made, so nothing is left to do by hand. The
 guest reports its address over COM1 from a boot service the app installs and then removes (Hyper-V can't: Data Exchange
 is off). A setup failure doesn't undo the VM: it says why, and Fix on the VM's page runs the same setup.
+
+A Linux guest's diagnostics are gathered by the app (2026-11-05): automatically when GPU setup fails or reports a problem,
+and from Gather Diagnostics... on the VM's page. They go to a file in the app's log folder, which Export Diagnostics
+includes. Nothing in the guest changes.
 
 Open, needs a host:
 GPU-P in Ubuntu 26.04 works on a 7900 XTX through dxgkrnl 6.18, WSL's libraries and AMD's amdxc64.so: Mesa reports
@@ -161,7 +165,21 @@ GPU-P in Ubuntu 26.04 works on a 7900 XTX through dxgkrnl 6.18, WSL's libraries 
 because a guest's only DRM device is Hyper-V's display. Setting GALLIUM_DRIVER session-wide breaks the login screen:
 gnome-shell can't lock a front buffer on that display. Setup sets it in interactive shells and installs `gpu-run`.
 
-- [ ] Programs started from the desktop still render on the CPU unless started with `gpu-run`.
+- [ ] The whole desktop on the GPU, including the login screen (Jeff, 2026-11-05: the shell too, a normal login, nothing to
+  start by hand). Stock Mesa can't: D3D12 reports no dmabuf export, so GBM gives a compositor dumb buffers with nothing to
+  render into, and an empty GALLIUM_DRIVER means llvmpipe (`sw_helper.h`). `Drivers/mesa-26.0.8-d3d12-kms.patch` fixes both:
+  D3D12 renders a normal texture on the KMS path and copies each frame to a dumb buffer, and tries the GPU first. Built by
+  hand into /opt/mesa-gpupvm on a clean Ubuntu 26.04.1 guest and selected with an ld.so.conf.d entry: the login screen
+  appears, login works, and it survives a reboot, with gnome-shell holding /dev/dxg, D3D12 loaded, no libLLVM and no
+  GALLIUM_DRIVER. GTK4 turns down lavapipe (`Not using Vulkan: device is CPU`) and Dozen (`no dmabuf support`) and draws with
+  GL on D3D12, so its libLLVM is only the Vulkan driver being probed. At 1920x1080, glmark2 scored 276 and vkmark 342, every
+  scene near the same rate, which suggests frame copies set that ceiling (about 3 ms a frame); heavy GPU work is untested.
+  Setup now builds this as its own step, with a boot service that goes back to stock Mesa when /dev/dxg is missing. New VM
+  ran it end to end on a clean Ubuntu 26.04.1 Desktop guest with a static IP (2026-11-05, read in the guest): gnome-shell on
+  D3D12 with no libLLVM, boot service ran and succeeded, about 74 s for the step by the guest's clock. Not done: the boot
+  service's fallback with a GPU actually removed, an Ubuntu Mesa update (the /opt copy keeps working but stops getting fixes
+  until rebuilt), Debian's Mesa (a different version fails at the patch step and setup says so), and desktop-launched Vulkan
+  programs, which still see only lavapipe unless started with `gpu-run`.
 - [ ] Vulkan is limited. Setup builds Mesa's Dozen driver (dzn) from the distribution's source into /opt/mesa-dzn, because
   Ubuntu doesn't ship it. On a 7900 XTX it offers Vulkan 1.2, not conformant, with no tessellation, transform feedback or
   robustness2. vkcube runs on Wayland and vkmark's clear scene on X and Wayland. vkmark's full default set ran once on
@@ -175,13 +193,10 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   instead of `build-dep mesa` (173 packages, at least 1.3 GB, over 1 GB of it LLVM, Clang and Rust): 47 packages, 73 MB,
   none of the listed ones skipped. valgrind and libsensors were absent and the build still worked.
 - [ ] The dependency list on Debian and other Ubuntu releases. If their Mesa needs something else, configure names it.
-- [ ] Vulkan on Debian, and on Fedora, Arch and openSUSE, where the app doesn't build it yet and says so.
-- [ ] Address report over COM1, and the whole GPU step in the install flow, on anything but Ubuntu. Ubuntu worked once.
+- [ ] Debian end to end: its silent install, dxgkrnl and the Vulkan build. If it can't build them, it comes out too.
+- [ ] Guest diagnostics, both the automatic and the on-demand path. Compiled, not run.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy.
-- [ ] Ubuntu Desktop ISO with CIDATA and `autoinstall`. The docs say Desktop supports autoinstall; it's untested here.
+- [x] Ubuntu Desktop ISO with a static IP, through New VM (Jeff's own use, reported 2026-11-05).
 - [ ] Ubuntu's journal stream over COM1 with Secure Boot on. If nothing arrives, the app falls back to the disk figure.
-- [ ] Static IP in each guest. openSUSE's `ifcfg=eth0=address/prefix,gateway,dns` form is from memory, not the guide.
-- [ ] First end-to-end run of each installer other than Ubuntu Server in a Hyper-V VM. Ubuntu's silent install has booted on real hardware.
-- [ ] openSUSE NET: `install=` isn't set; the docs don't say whether AutoYaST defaults to the online repository.
-- [ ] Ubuntu Desktop ISOs are detected as Subiquity; autoinstall from CIDATA is unproven there. The app downloads Server.
+- [ ] Static IP on Debian and Windows.
 - [ ] Patched GRUB menus under Secure Boot with the Microsoft UEFI CA template.

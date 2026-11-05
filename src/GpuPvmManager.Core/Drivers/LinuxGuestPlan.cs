@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace GpuPvmManager.Core.Drivers;
 
-public enum LinuxFamily { Unknown, Debian, Fedora, Arch, Suse }
+public enum LinuxFamily { Unknown, Debian }
 
 /// <summary>A Linux guest as /etc/os-release and uname -r describe it.</summary>
 public sealed record LinuxGuestInfo(string Id, string IdLike, string PrettyName, string KernelRelease)
@@ -14,11 +14,7 @@ public sealed record LinuxGuestInfo(string Id, string IdLike, string PrettyName,
         get
         {
             var ids = $"{Id} {IdLike}".ToLowerInvariant();
-            if (Regex.IsMatch(ids, @"\b(debian|ubuntu)\b")) return LinuxFamily.Debian;
-            if (Regex.IsMatch(ids, @"\b(fedora|rhel|centos|rocky|almalinux)\b")) return LinuxFamily.Fedora;
-            if (Regex.IsMatch(ids, @"\barch\b")) return LinuxFamily.Arch;
-            if (Regex.IsMatch(ids, @"\b(suse|opensuse)\b")) return LinuxFamily.Suse;
-            return LinuxFamily.Unknown;
+            return Regex.IsMatch(ids, @"\b(debian|ubuntu)\b") ? LinuxFamily.Debian : LinuxFamily.Unknown;
         }
     }
 
@@ -41,7 +37,7 @@ public sealed record LinuxGuestInfo(string Id, string IdLike, string PrettyName,
     }
 }
 
-/// <summary>Shell commands for a Linux guest, per distribution family. Run with sudo over SSH.</summary>
+/// <summary>Shell commands for a Linux guest. Run with sudo over SSH. Only families the app can build the GPU drivers on.</summary>
 public static class LinuxGuestPlan
 {
     public const string WslLibDir = "/usr/lib/wsl/lib";
@@ -72,9 +68,6 @@ public static class LinuxGuestPlan
     public static string InstallBuildAndMesa(LinuxFamily f) => f switch
     {
         LinuxFamily.Debian => "export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=600 update && apt-get -o DPkg::Lock::Timeout=600 install -y dkms build-essential \"linux-headers-$(uname -r)\" mesa-utils mesa-vulkan-drivers libgl1-mesa-dri vainfo",
-        LinuxFamily.Fedora => "dnf install -y dkms gcc make \"kernel-devel-$(uname -r)\" mesa-dri-drivers mesa-vulkan-drivers mesa-demos",
-        LinuxFamily.Arch => "pacman -Sy --noconfirm --needed dkms base-devel linux-headers mesa vulkan-mesa-layers mesa-utils",
-        LinuxFamily.Suse => "zypper --non-interactive install dkms gcc make kernel-devel Mesa-dri Mesa-vulkan-device-select Mesa-demo-x",
         _ => throw new NotSupportedException("This Linux distribution isn't supported for GPU setup."),
     };
 
@@ -82,9 +75,6 @@ public static class LinuxGuestPlan
     public static string InstallDedicatedMesa(LinuxFamily f) => f switch
     {
         LinuxFamily.Debian => "export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=600 update && apt-get -o DPkg::Lock::Timeout=600 install -y linux-firmware mesa-vulkan-drivers libgl1-mesa-dri mesa-utils vainfo",
-        LinuxFamily.Fedora => "dnf install -y linux-firmware mesa-dri-drivers mesa-vulkan-drivers mesa-va-drivers mesa-demos",
-        LinuxFamily.Arch => "pacman -Sy --noconfirm --needed linux-firmware mesa vulkan-radeon vulkan-intel mesa-utils",
-        LinuxFamily.Suse => "zypper --non-interactive install kernel-firmware-all Mesa-dri Mesa-vulkan-device-select Mesa-demo-x",
         _ => throw new NotSupportedException("This Linux distribution isn't supported for GPU setup."),
     };
 
@@ -212,6 +202,127 @@ public static class LinuxGuestPlan
 
         """;
 
+    public const string MesaDesktopDir = "/opt/mesa-gpupvm";
+    public const string MesaDesktopLib = MesaDesktopDir + "/lib/x86_64-linux-gnu";
+    public const string MesaDesktopConf = "/etc/ld.so.conf.d/00-gpupvm-mesa.conf";
+    public const string DesktopBuildLog = "/var/log/gpupvm-desktop.log";
+    public const string DesktopPatchFile = "mesa-desktop.patch";
+
+    /// <summary>
+    /// The patch that lets a compositor, and so the login screen and the whole desktop, render on D3D12. Stock Mesa can't:
+    /// D3D12 reports no dmabuf export, so GBM gives a compositor dumb buffers with nothing to render into. The patch
+    /// renders a normal texture and copies each finished frame to a dumb buffer, and tries the GPU before llvmpipe.
+    /// </summary>
+    public static byte[] MesaDesktopPatch()
+    {
+        using var s = typeof(LinuxGuestPlan).Assembly.GetManifestResourceStream("GpuPvmManager.Core.MesaDesktop.patch")
+                      ?? throw new InvalidOperationException("The Mesa patch isn't in this build.");
+        using var m = new MemoryStream();
+        s.CopyTo(m);
+        return m.ToArray();
+    }
+
+    /// <summary>
+    /// Builds the patched Mesa from the distribution's own source into its own folder, where a later ld.so.conf entry makes
+    /// everything use it. The distribution's packages stay untouched. A boot service selects it only when /dev/dxg exists:
+    /// without a GPU it could only fall back to softpipe, so a VM whose GPU was removed goes back to the stock Mesa and its
+    /// login screen keeps working. Proven by hand on Ubuntu 26.04.1 with Mesa 26.0.8; the patch is specific to that version,
+    /// so another Mesa fails at the patch step and setup says so. Reads /var/tmp/gpupvm/mesa-desktop.patch.
+    /// </summary>
+    public static string? BuildDesktop(LinuxFamily f) => f == LinuxFamily.Debian ? DesktopBuildScript.Replace("\r\n", "\n", StringComparison.Ordinal) : null;
+
+    private const string DesktopBuildDependencies = DznBuildDependencies +
+        " libglvnd-dev libxxf86vm-dev libxcb-glx0-dev libxcb-dri2-0-dev libxext-dev libxfixes-dev libwayland-egl-backend-dev x11proto-dev";
+
+    private const string DesktopBuildScript = $$"""
+        #!/bin/bash
+        set -euo pipefail
+        exec > >(tee {{DesktopBuildLog}}) 2>&1
+        export DEBIAN_FRONTEND=noninteractive
+        APT='apt-get -o DPkg::Lock::Timeout=600'
+        WORK=/var/tmp/gpupvm/mesa-desktop
+        LISTS=/etc/apt/sources.list.d
+        cleanup() { rm -f "$LISTS"/gpupvm-src*; cd /; rm -rf "$WORK"; $APT update -qq || true; }
+
+        build() {
+          rm -f "$LISTS"/gpupvm-src*
+          trap cleanup EXIT
+
+          echo '=== sources'
+          { grep -hE '^deb +(\[[^]]*\] +)?https?:' /etc/apt/sources.list 2>/dev/null || true; } | sed 's/^deb /deb-src /' > "$LISTS/gpupvm-src.list"
+          shopt -s nullglob
+          for f in "$LISTS"/*.sources; do sed 's/^Types:.*/Types: deb-src/' "$f" > "$LISTS/gpupvm-src-$(basename "$f")"; done
+          $APT update -qq
+
+          echo '=== dependencies'
+          PKGS=()
+          for p in {{DesktopBuildDependencies}}; do
+            if apt-cache show "$p" >/dev/null 2>&1; then PKGS+=("$p"); fi
+          done
+          $APT install -y -q --no-install-recommends "${PKGS[@]}"
+
+          echo '=== source'
+          rm -rf "$WORK"; mkdir -p "$WORK"; cd "$WORK"
+          $APT source -qq mesa
+          cd mesa-*/
+          patch -p1 --dry-run < /var/tmp/gpupvm/{{DesktopPatchFile}}
+          patch -p1 < /var/tmp/gpupvm/{{DesktopPatchFile}}
+
+          echo '=== configure'
+          meson setup build --prefix={{MesaDesktopDir}} --libdir=lib/x86_64-linux-gnu --buildtype=release \
+            -Dgallium-drivers=d3d12,softpipe -Dvulkan-drivers= -Dplatforms=x11,wayland \
+            -Dllvm=disabled -Dglx=dri -Degl=enabled -Dgbm=enabled -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Dglvnd=enabled \
+            -Dvideo-codecs= -Dvulkan-layers= -Dmicrosoft-clc=disabled -Dgallium-va=disabled
+
+          echo '=== compile'
+          ninja -C build
+
+          echo '=== install'
+          rm -rf {{MesaDesktopDir}}
+          ninja -C build install
+          test -f {{MesaDesktopLib}}/libgbm.so.1
+        }
+
+        if [ ! -f {{MesaDesktopLib}}/libgbm.so.1 ]; then build; fi
+
+        cat > /usr/local/sbin/gpupvm-mesa-select <<'EOF'
+        #!/bin/sh
+        # GPU-P VM Manager: the patched Mesa only where there's a GPU for it. /dev/dxg can take a moment to appear.
+        i=0
+        while [ ! -e /dev/dxg ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+        if [ -e /dev/dxg ] && [ -f {{MesaDesktopLib}}/libgbm.so.1 ]; then
+            echo {{MesaDesktopLib}} > {{MesaDesktopConf}}
+        else
+            rm -f {{MesaDesktopConf}}
+        fi
+        ldconfig
+        EOF
+        chmod 755 /usr/local/sbin/gpupvm-mesa-select
+
+        cat > /etc/systemd/system/gpupvm-mesa-select.service <<'EOF'
+        [Unit]
+        Description=Choose the Mesa that matches this machine's GPU
+        After=systemd-modules-load.service local-fs.target
+        Before=display-manager.service
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/gpupvm-mesa-select
+        [Install]
+        WantedBy=multi-user.target
+        EOF
+        ln -sf /etc/systemd/system/gpupvm-mesa-select.service /etc/systemd/system/multi-user.target.wants/gpupvm-mesa-select.service
+        systemctl daemon-reload
+        /usr/local/sbin/gpupvm-mesa-select
+
+        """;
+
+    /// <summary>A line of the desktop build's output as progress; the same stages as the Vulkan build.</summary>
+    public static (int Percent, string Text)? DesktopBuildStep(string line) =>
+        DznBuildStep(line) is { } s ? (s.Percent, s.Text.Replace("the Vulkan driver", "the desktop's GPU driver", StringComparison.Ordinal)) : null;
+
+    /// <summary>What a program with nothing set renders with. D3D12 means the patched Mesa is in use.</summary>
+    public const string DesktopProbe = "env -u GALLIUM_DRIVER eglinfo -B -p surfaceless 2>/dev/null | grep -i 'renderer' | head -1 || true";
+
     /// <summary>What a line of the build's output means for progress; null for a line that doesn't change the stage.</summary>
     public static (int Percent, string Text)? DznBuildStep(string line)
     {
@@ -247,6 +358,23 @@ public static class LinuxGuestPlan
             ? $"Vulkan {version.Groups[1].Value}"
             : null;
     }
+
+    /// <summary>
+    /// What explains a GPU problem in a guest, read as root. Reads only, and each section's failure just shows in the
+    /// output. Nothing here prints a password: the app's own commands never put one on a command line.
+    /// </summary>
+    public const string GuestDiagnostics =
+        "echo '=== system'; uname -a; grep PRETTY_NAME /etc/os-release; uptime; df -h /; free -h; " +
+        "echo '=== dxgkrnl'; ls -l /dev/dxg /dev/dri 2>&1; lsmod | grep -e dxgkrnl -e hyperv_drm; dkms status 2>&1; " +
+        "for f in /var/lib/dkms/dxgkrnl/*/build/make.log; do [ -f \"$f\" ] && { echo \"--- $f\"; tail -30 \"$f\"; }; done; " +
+        "dmesg 2>&1 | grep -i -e dxg -e hyperv_drm | tail -60; " +
+        $"echo '=== libraries'; ls {WslLibDir} 2>&1; ls {WslDriversDir} 2>&1; cat {WslDriversDir}/GpuPvmManager.json 2>&1; ldconfig -p | grep -e d3d12 -e dxcore; " +
+        "echo '=== rendering'; cat /usr/local/bin/gpu-run 2>&1; " + RendererProbe + "; " + VulkanProbe + "; " +
+        $"echo '=== vulkan build'; tail -40 {DznBuildLog} 2>&1; " +
+        $"echo '=== desktop mesa'; cat {MesaDesktopConf} 2>&1; systemctl is-active gpupvm-mesa-select 2>&1; " + DesktopProbe + $"; tail -40 {DesktopBuildLog} 2>&1; " +
+        "echo '=== desktop'; systemctl is-active gdm 2>&1; loginctl list-sessions --no-legend 2>&1; journalctl -b --no-pager -n 40 -t gnome-shell 2>&1; " +
+        "echo '=== packages'; grep -a -e ^Start-Date -e ^Commandline /var/log/apt/history.log 2>&1 | cut -c1-160 | tail -30; " +
+        "echo '=== crashes'; ls -l /var/crash 2>&1; true";
 
     /// <summary>Asks Mesa what D3D12 renders with. Needs no display, so it works over SSH; a failure shows as llvmpipe.</summary>
     public const string RendererProbe = "GALLIUM_DRIVER=d3d12 eglinfo -B -p surfaceless 2>/dev/null | grep -i 'renderer' | head -4 || true";

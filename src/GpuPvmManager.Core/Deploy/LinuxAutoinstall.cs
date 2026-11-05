@@ -1,27 +1,23 @@
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Xml.Linq;
 
 namespace GpuPvmManager.Core.Deploy;
 
 /// <summary>The installer on an ISO, which decides how it can be automated.</summary>
-public enum LinuxInstaller { Unsupported, Subiquity, DebianInstaller, Anaconda, AutoYast }
+/// <remarks>Unsupported attaches for a manual install. Refused is a distribution the app can't build the GPU drivers on.</remarks>
+public enum LinuxInstaller { Unsupported, Subiquity, DebianInstaller, Refused }
 
 /// <summary>What was found on an ISO.</summary>
 /// <param name="Name">The distribution, from the ISO's own label.</param>
 /// <param name="Reason">Why it can't install silently; empty when it can.</param>
-/// <param name="RepoOnMedia">The ISO carries its packages (Anaconda).</param>
-/// <param name="FedoraRelease">The Fedora release of a network install ISO, for its mirror list.</param>
 /// <param name="DesktopImage">The ISO copies a prebuilt desktop image, which is far faster than installing packages.</param>
 public sealed record LinuxIsoInfo(
     LinuxInstaller Installer,
     string Name,
     string Reason = "",
-    bool RepoOnMedia = false,
-    string? FedoraRelease = null,
     bool DesktopImage = false)
 {
-    public bool CanInstallSilently => Installer != LinuxInstaller.Unsupported;
+    public bool CanInstallSilently => Installer is LinuxInstaller.Subiquity or LinuxInstaller.DebianInstaller;
 }
 
 public sealed record LinuxAccount(
@@ -49,6 +45,8 @@ public sealed record LinuxInstallPlan(
 /// <summary>Recognizes the installer on a Linux ISO from files it can't exist without.</summary>
 public static class LinuxIsoDetector
 {
+    private const string NoGpuDrivers = "The app can only build the GPU drivers on Ubuntu and Debian, so it doesn't support this distribution.";
+
     public static LinuxIsoInfo Detect(IsoImage iso)
     {
         var label = iso.ReadText(".disk/info")?.Split('\n')[0].Trim();
@@ -59,20 +57,9 @@ public static class LinuxIsoDetector
                 DesktopImage: iso.ReadText("casper/install-sources.yaml")!.Contains("variant: desktop", StringComparison.Ordinal));
         if (iso.Exists("install.amd/vmlinuz") && iso.Exists("boot/grub/grub.cfg"))
             return new LinuxIsoInfo(LinuxInstaller.DebianInstaller, name);
-        if (iso.Exists("images/pxeboot/vmlinuz") && iso.Exists("images/install.img"))
-        {
-            var onMedia = iso.Exists("repodata") || iso.Exists("BaseOS/repodata") || iso.Exists("Packages");
-            var discInfo = iso.ReadText(".discinfo")?.Split('\n');
-            var fedora = iso.VolumeId.StartsWith("Fedora", StringComparison.OrdinalIgnoreCase);
-            if (!onMedia && !fedora)
-                return new LinuxIsoInfo(LinuxInstaller.Unsupported, name, "This network install ISO doesn't say where its packages are. Use its full DVD ISO.");
-            return new LinuxIsoInfo(LinuxInstaller.Anaconda, name, "", onMedia, fedora && !onMedia ? discInfo?.ElementAtOrDefault(1)?.Trim() : null);
-        }
-        if (iso.Exists("boot/x86_64/loader/linux") && iso.Exists("boot/x86_64/loader/initrd") && !iso.Exists("LiveOS/squashfs.img"))
-            return new LinuxIsoInfo(LinuxInstaller.AutoYast, name, RepoOnMedia: iso.Exists("repodata"));
-
-        if (iso.Exists("LiveOS/squashfs.img"))
-            return new LinuxIsoInfo(LinuxInstaller.Unsupported, name, "This is a live desktop ISO with no automated installer, so it will be attached for you to install by hand.");
+        // Fedora and the RHEL family, Fedora's live ISOs, openSUSE and Arch.
+        if (iso.Exists("images/pxeboot/vmlinuz") || iso.Exists("LiveOS/squashfs.img") || iso.Exists("boot/x86_64/loader/linux") || iso.Exists("arch/boot/x86_64/vmlinuz-linux"))
+            return new LinuxIsoInfo(LinuxInstaller.Refused, name, NoGpuDrivers);
         return new LinuxIsoInfo(LinuxInstaller.Unsupported, name,
             "Its installer has no way to run unattended, so it will be attached for you to install by hand.");
     }
@@ -82,8 +69,7 @@ public static class LinuxIsoDetector
 /// Builds each installer's answer file. Evidence, from each installer's documentation and the real ISOs:
 /// Subiquity asks "Continue with autoinstall?" unless "autoinstall" is on the kernel command line, and reads a
 /// CIDATA volume. debian-installer loads /preseed.cfg from its initrd with no option, so GRUB adds a second initrd
-/// from the seed. Anaconda's initrd fetches /ks.cfg from any volume labelled OEMDRV with no option. AutoYaST takes
-/// autoyast=label://. Each one powers the VM off when it finishes, which is how the app knows it's done.
+/// from the seed. Each one powers the VM off when it finishes, which is how the app knows it's done.
 /// </summary>
 public static partial class LinuxAutoinstall
 {
@@ -136,8 +122,6 @@ public static partial class LinuxAutoinstall
     {
         LinuxInstaller.Subiquity => Subiquity(iso, a, currentMenu),
         LinuxInstaller.DebianInstaller => Debian(a, currentMenu),
-        LinuxInstaller.Anaconda => Anaconda(iso, a),
-        LinuxInstaller.AutoYast => AutoYast(iso, a, currentMenu),
         _ => throw new InvalidOperationException(iso.Reason),
     };
 
@@ -149,8 +133,6 @@ public static partial class LinuxAutoinstall
     {
         (LinuxInstaller.Subiquity, true) => 10UL << 30,
         (LinuxInstaller.Subiquity, false) => 6UL << 30,
-        (LinuxInstaller.Anaconda, true) => 10UL << 30,
-        (LinuxInstaller.AutoYast, true) => 9UL << 30,
         (LinuxInstaller.DebianInstaller, true) => 8UL << 30,
         _ => 4UL << 30,
     };
@@ -163,7 +145,6 @@ public static partial class LinuxAutoinstall
     public static string? MenuPath(LinuxInstaller installer) => installer switch
     {
         LinuxInstaller.Subiquity or LinuxInstaller.DebianInstaller => "boot/grub/grub.cfg",
-        LinuxInstaller.AutoYast => "EFI/BOOT/grub.cfg",
         _ => null,
     };
 
@@ -269,100 +250,6 @@ public static partial class LinuxAutoinstall
             MenuPath(LinuxInstaller.DebianInstaller), newMenu, NeedsNetwork: true);
     }
 
-    private static LinuxInstallPlan Anaconda(LinuxIsoInfo iso, LinuxAccount a)
-    {
-        var source = iso.RepoOnMedia
-            ? "cdrom"
-            : $"url --mirrorlist=\"https://mirrors.fedoraproject.org/mirrorlist?repo=fedora-{iso.FedoraRelease}&arch=x86_64\"";
-        var fedora = iso.Name.StartsWith("Fedora", StringComparison.OrdinalIgnoreCase);
-        var environment = !a.Desktop
-            ? "@core"
-            : fedora ? "@^workstation-product-environment" : "@^graphical-server-environment";
-        var ks = $"""
-            text --non-interactive
-            lang {a.Locale}
-            keyboard us
-            timezone {a.TimeZone} --utc
-            {KickstartNetwork(a)}
-            rootpw --lock
-            user --name={a.UserName} --groups=wheel --iscrypted --password={a.PasswordHash}
-            firewall --enabled --ssh
-            services --enabled=sshd
-            {source}
-            bootloader
-            zerombr
-            clearpart --all --initlabel
-            autopart
-            poweroff
-
-            %packages --ignoremissing
-            {environment}
-            openssh-server
-            %end
-
-            %post
-            {InstallAddressReport("")}
-            %end
-
-            """;
-        return new LinuxInstallPlan("OEMDRV", new Dictionary<string, byte[]> { ["ks.cfg"] = Utf8(ks.Replace("\r\n", "\n")) },
-            null, null, !iso.RepoOnMedia);
-    }
-
-    private static LinuxInstallPlan AutoYast(LinuxIsoInfo iso, LinuxAccount a, string menu)
-    {
-        var (kernel, _, initrd) = FindInstallEntry(menu);
-        XNamespace y = "http://www.suse.com/1.0/yast2ns";
-        XNamespace c = "http://www.suse.com/1.0/configns";
-        XAttribute Type(string t) => new(c + "type", t);
-        XElement Bool(string name, bool v) => new(y + name, Type("boolean"), v ? "true" : "false");
-        XElement User(string name) => new(y + "user",
-            new XElement(y + "username", name),
-            new XElement(y + "user_password", a.PasswordHash),
-            Bool("encrypted", true));
-
-        var patterns = new XElement(y + "patterns", Type("list"), new XElement(y + "pattern", "base"));
-        if (a.Desktop) patterns.Add(new XElement(y + "pattern", "gnome"));
-        var doc = new XDocument(new XDeclaration("1.0", "utf-8", null),
-            new XElement(y + "profile",
-                new XAttribute(XNamespace.Xmlns + "config", c),
-                new XElement(y + "general", new XElement(y + "mode",
-                    Bool("confirm", false),
-                    Bool("second_stage", false),
-                    Bool("final_halt", true))),
-                new XElement(y + "language", new XElement(y + "language", a.Locale.Split('.')[0])),
-                new XElement(y + "timezone", new XElement(y + "hwclock", "UTC"), new XElement(y + "timezone", a.TimeZone)),
-                new XElement(y + "keyboard", new XElement(y + "keymap", "english-us")),
-                new XElement(y + "networking",
-                    new XElement(y + "dns", new XElement(y + "hostname", Host(a))),
-                    Bool("keep_install_network", true)),
-                new XElement(y + "partitioning", Type("list"), new XElement(y + "drive",
-                    Bool("initialize", true),
-                    new XElement(y + "use", "all"))),
-                new XElement(y + "software",
-                    patterns,
-                    new XElement(y + "packages", Type("list"), new XElement(y + "package", "openssh"), new XElement(y + "package", "sudo"))),
-                new XElement(y + "services-manager", new XElement(y + "services",
-                    new XElement(y + "enable", Type("list"), new XElement(y + "service", "sshd")))),
-                new XElement(y + "firewall",
-                    Bool("enable_firewall", true),
-                    new XElement(y + "default_zone", "public"),
-                    new XElement(y + "zones", Type("list"), new XElement(y + "zone",
-                        new XElement(y + "name", "public"),
-                        new XElement(y + "services", Type("list"), new XElement(y + "service", "ssh"))))),
-                new XElement(y + "scripts", new XElement(y + "chroot-scripts", Type("list"), new XElement(y + "script",
-                    new XElement(y + "chrooted", new XAttribute(c + "type", "boolean"), "true"),
-                    new XElement(y + "filename", "gpupvm-ip"),
-                    new XElement(y + "source", InstallAddressReport(""))))),
-                new XElement(y + "users", Type("list"), User("root"), User(a.UserName))));
-        var xml = new StringBuilder();
-        using (var w = new Utf8Writer(xml)) doc.Save(w);
-        var newMenu = "search --no-floppy --file /boot/x86_64/efi --set\nset timeout=0\nmenuentry 'Installation' {\n"
-                      + $" linux {kernel} splash=silent autoyast=label://OEMDRV/autoinst.xml {(a.Network is { } ip ? $"ifcfg=eth0={ip.Cidr},{ip.Gateway},{ip.Dns[0]}" : "netsetup=dhcp")}\n initrd {initrd}\n}}\n";
-        return new LinuxInstallPlan("OEMDRV", new Dictionary<string, byte[]> { ["autoinst.xml"] = Utf8(xml.ToString()) },
-            MenuPath(LinuxInstaller.AutoYast), newMenu, NeedsNetwork: !iso.RepoOnMedia);
-    }
-
     private static string DebianNetwork(StaticIp? ip) => ip is null ? "" : $"""
         d-i netcfg/disable_autoconfig boolean true
         d-i netcfg/dhcp_failed note
@@ -375,10 +262,6 @@ public static partial class LinuxAutoinstall
 
         """.Replace("\r\n", "\n");
 
-    private static string KickstartNetwork(LinuxAccount a) => a.Network is { } ip
-        ? $"network --device=link --bootproto=static --ip={ip.Address} --netmask={ip.Netmask} --gateway={ip.Gateway} --nameserver={string.Join(',', ip.Dns)} --activate --hostname={Host(a)}"
-        : $"network --bootproto=dhcp --activate --hostname={Host(a)}";
-
     private static string Host(LinuxAccount a) => UnattendBuilder.SanitizeComputerName(a.ComputerName).ToLowerInvariant();
     private static byte[] Utf8(string s) => new UTF8Encoding(false).GetBytes(s);
 
@@ -390,11 +273,6 @@ public static partial class LinuxAutoinstall
     private static partial Regex LinuxLine();
     [GeneratedRegex(@"^\s*initrd(?:efi)?\s+(?<path>\S+)", RegexOptions.Multiline)]
     private static partial Regex InitrdLine();
-
-    private sealed class Utf8Writer(StringBuilder sb) : StringWriter(sb)
-    {
-        public override Encoding Encoding => new UTF8Encoding(false);
-    }
 }
 
 /// <summary>Account rules shared by both operating systems.</summary>

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace GpuPvmManager.Core.Deploy;
@@ -8,14 +7,12 @@ public sealed record DistroImage(string Id, string Name, string Url, string File
 
 /// <summary>
 /// Reads each distribution's own release feed, so the app always offers its current release: Ubuntu's
-/// meta-release-lts and SHA256SUMS, Debian's SHA256SUMS, Fedora's releases.json and openSUSE's .sha256 file.
+/// meta-release-lts and SHA256SUMS, and Debian's SHA256SUMS. Only distributions the app can build the GPU drivers on.
 /// </summary>
 public static partial class DistroCatalog
 {
     public const string UbuntuFeed = "https://changelogs.ubuntu.com/meta-release-lts";
     public const string DebianBase = "https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/";
-    public const string FedoraFeed = "https://fedoraproject.org/releases.json";
-    public const string OpenSuseIso = "https://download.opensuse.org/tumbleweed/iso/openSUSE-Tumbleweed-DVD-x86_64-Current.iso";
 
     /// <summary>The newest supported LTS series, e.g. 26.04, from meta-release-lts.</summary>
     public static string UbuntuSeries(string metaRelease)
@@ -48,48 +45,14 @@ public static partial class DistroCatalog
         return new DistroImage("debian", $"Debian {version}", DebianBase + file, file, sha);
     }
 
-    /// <summary>
-    /// Fedora has no full ISO for Workstation: its Live ISO has no automated installer, so Workstation comes from the
-    /// network install ISO. Server has a full DVD.
-    /// </summary>
-    public static IReadOnlyList<DistroImage> Fedora(string releasesJson)
-    {
-        using var doc = JsonDocument.Parse(releasesJson);
-        var isos = doc.RootElement.EnumerateArray()
-            .Where(e => e.GetProperty("arch").GetString() == "x86_64")
-            .Where(e => e.GetProperty("link").GetString()!.EndsWith(".iso", StringComparison.Ordinal))
-            .Where(e => int.TryParse(e.GetProperty("version").GetString(), out _))
-            .Select(e => (Link: e.GetProperty("link").GetString()!, Version: e.GetProperty("version").GetString()!,
-                Variant: e.GetProperty("variant").GetString()!, Sha: e.GetProperty("sha256").GetString()!.ToLowerInvariant()))
-            .OrderByDescending(e => int.Parse(e.Version))
-            .ToList();
-        var netinst = isos.FirstOrDefault(e => e.Variant == "Everything" && e.Link.Contains("netinst", StringComparison.Ordinal));
-        var dvd = isos.FirstOrDefault(e => e.Variant == "Server" && e.Link.Contains("-dvd-", StringComparison.Ordinal));
-        if (netinst.Link is null || dvd.Link is null) throw new InvalidDataException("Fedora's release list has no matching ISO.");
-        static string File(string link) => link[(link.LastIndexOf('/') + 1)..];
-        return
-        [
-            new DistroImage("fedora", $"Fedora {netinst.Version} Workstation", netinst.Link, File(netinst.Link), netinst.Sha),
-            new DistroImage("fedora-server", $"Fedora {dvd.Version} Server", dvd.Link, File(dvd.Link), dvd.Sha),
-        ];
-    }
-
-    public static DistroImage OpenSuse(string sha256File)
-    {
-        var m = ShaLine().Match(sha256File.Trim());
-        if (!m.Success) throw new InvalidDataException("openSUSE's checksum file couldn't be read.");
-        var file = m.Groups["file"].Value;
-        return new DistroImage("opensuse", "openSUSE Tumbleweed", OpenSuseIso, file, m.Groups["sha"].Value.ToLowerInvariant());
-    }
-
     /// <summary>Whether the install fetches its packages from the internet.</summary>
-    public static bool NeedsNetwork(string id) => id is "debian" or "fedora";
+    public static bool NeedsNetwork(string id) => id is "debian";
 
     /// <summary>A desktop or a server is what this image is, so there's nothing to choose.</summary>
     public static bool? FixedDesktop(string id) => id switch
     {
         "ubuntu-desktop" => true,
-        "ubuntu-server" or "fedora-server" => false,
+        "ubuntu-server" => false,
         _ => null,
     };
 

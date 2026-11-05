@@ -83,7 +83,6 @@ public class LinuxDeployTests
     [Theory]
     [InlineData("grub-ubuntu-26.04.cfg", "/casper/vmlinuz", "/casper/initrd")]
     [InlineData("grub-debian-13.cfg", "/install.amd/vmlinuz", "/install.amd/initrd.gz")]
-    [InlineData("grub-opensuse-net.cfg", "/boot/x86_64/loader/linux", "/boot/x86_64/loader/initrd")]
     public void Install_entry_is_found_in_real_menus(string fixture, string kernel, string initrd)
     {
         var entry = LinuxAutoinstall.FindInstallEntry(Fixture(fixture));
@@ -94,7 +93,6 @@ public class LinuxDeployTests
     [Theory]
     [InlineData("grub-ubuntu-26.04.cfg", LinuxInstaller.Subiquity)]
     [InlineData("grub-debian-13.cfg", LinuxInstaller.DebianInstaller)]
-    [InlineData("grub-opensuse-net.cfg", LinuxInstaller.AutoYast)]
     public void Replacement_menus_fit_in_the_real_menus(string fixture, LinuxInstaller installer)
     {
         var menu = Fixture(fixture);
@@ -152,45 +150,6 @@ public class LinuxDeployTests
     }
 
     [Fact]
-    public void Fedora_network_install_uses_oemdrv_and_its_release_mirror_with_an_unmodified_iso()
-    {
-        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Anaconda, "Fedora-E-dvd-x86_64-45", FedoraRelease: "45"), Account);
-        Assert.Equal("OEMDRV", plan.SeedLabel);
-        Assert.Null(plan.MenuPath);
-        Assert.True(plan.NeedsNetwork);
-        var ks = Text(plan, "ks.cfg");
-        Assert.Contains("repo=fedora-45&arch=x86_64", ks);
-        Assert.Contains("user --name=jeff --groups=wheel --iscrypted --password=$6$abcdefgh$hash\n", ks);
-        Assert.Contains("rootpw --lock\n", ks);
-        Assert.Contains("\npoweroff\n", ks);
-        Assert.Contains("@^workstation-product-environment", ks);
-    }
-
-    [Fact]
-    public void Rhel_family_dvd_installs_from_the_disc_with_no_network()
-    {
-        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Anaconda, "Rocky-9-x86_64-dvd", RepoOnMedia: true), Account);
-        Assert.False(plan.NeedsNetwork);
-        var ks = Text(plan, "ks.cfg");
-        Assert.Contains("\ncdrom\n", ks);
-        Assert.Contains("@^graphical-server-environment", ks);
-    }
-
-    [Fact]
-    public void Opensuse_points_autoyast_at_the_seed_and_halts()
-    {
-        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.AutoYast, "openSUSE"), Account, Fixture("grub-opensuse-net.cfg"));
-        Assert.Equal("EFI/BOOT/grub.cfg", plan.MenuPath);
-        Assert.Contains("autoyast=label://OEMDRV/autoinst.xml", plan.Menu);
-        var doc = System.Xml.Linq.XDocument.Parse(Text(plan, "autoinst.xml"));
-        var y = (System.Xml.Linq.XNamespace)"http://www.suse.com/1.0/yast2ns";
-        Assert.Equal("false", doc.Descendants(y + "confirm").Single().Value);
-        Assert.Equal("true", doc.Descendants(y + "final_halt").Single().Value);
-        Assert.Equal(["root", "jeff"], doc.Descendants(y + "username").Select(u => u.Value));
-        Assert.All(doc.Descendants(y + "user_password"), p => Assert.Equal("$6$abcdefgh$hash", p.Value));
-    }
-
-    [Fact]
     public void Unsupported_iso_is_refused_with_its_reason()
     {
         var info = new LinuxIsoInfo(LinuxInstaller.Unsupported, "Arch", "No installer.");
@@ -228,32 +187,10 @@ public class LinuxDeployTests
         Assert.Equal("347b6c67a3cc0b7ddb60b178f683470c4e2b7ac426c996d9337a2ff36c1a32d2", image.Sha256);
     }
 
-    [Fact]
-    public void Catalog_reads_fedora_workstation_netinst_and_the_server_dvd_and_skips_betas()
-    {
-        var images = DistroCatalog.Fedora(Fixture("fedora-releases.json"));
-        Assert.Equal("Fedora 45 Workstation", images[0].Name);
-        Assert.Contains("netinst", images[0].FileName);
-        Assert.Equal("Fedora-Server-dvd-x86_64-45-1.4.iso", images[1].FileName);
-        Assert.All(images, i => Assert.DoesNotContain("/test/", i.Url));
-    }
-
-    [Fact]
-    public void Catalog_reads_the_opensuse_dvd()
-    {
-        var image = DistroCatalog.OpenSuse(Fixture("opensuse-dvd.sha256"));
-        Assert.Equal("openSUSE-Tumbleweed-DVD-x86_64-Snapshot20261103-Media.iso", image.FileName);
-        Assert.Equal(DistroCatalog.OpenSuseIso, image.Url);
-        Assert.Contains("-DVD-", image.Url);
-    }
-
     [Theory]
     [InlineData("ubuntu-desktop", false, true)]
     [InlineData("ubuntu-server", false, false)]
     [InlineData("debian", true, null)]
-    [InlineData("fedora", true, null)]
-    [InlineData("fedora-server", false, false)]
-    [InlineData("opensuse", false, null)]
     public void Catalog_knows_what_each_image_needs(string id, bool network, bool? desktop)
     {
         Assert.Equal(network, DistroCatalog.NeedsNetwork(id));
@@ -267,13 +204,6 @@ public class LinuxDeployTests
         Assert.DoesNotContain("packages:", Text(plan, "user-data"));
         Assert.False(plan.NeedsNetwork);
         Assert.Contains("linux /casper/vmlinuz autoinstall fsck.mode=skip ---", plan.Menu);
-    }
-
-    [Fact]
-    public void Opensuse_dvd_needs_no_network()
-    {
-        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.AutoYast, "openSUSE", RepoOnMedia: true), Account, Fixture("grub-opensuse-net.cfg"));
-        Assert.False(plan.NeedsNetwork);
     }
 
     [Theory]
@@ -379,8 +309,6 @@ public class LinuxDeployTests
         Assert.DoesNotContain("'", install);
         Assert.Contains(install, Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Subiquity, "U"), Account, Fixture("grub-ubuntu-26.04.cfg")), "user-data"));
         Assert.Contains("d-i preseed/late_command string " + install + "\n", Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "D"), Account, Fixture("grub-debian-13.cfg")), "preseed.img"));
-        Assert.Contains("%post\n" + LinuxAutoinstall.InstallAddressReport("") + "\n%end", Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Anaconda, "Fedora", FedoraRelease: "45"), Account), "ks.cfg"));
-        Assert.Contains("gpupvm-ip", Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.AutoYast, "S"), Account, Fixture("grub-opensuse-net.cfg")), "autoinst.xml"));
     }
 
     private static readonly StaticIp Ip = new("192.168.1.50", 24, "192.168.1.1", ["1.1.1.1", "8.8.8.8"]);
@@ -459,21 +387,6 @@ public class LinuxDeployTests
     {
         var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "Debian"), Account, Fixture("grub-debian-13.cfg"));
         Assert.DoesNotContain("disable_autoconfig", Text(plan, "preseed.img"));
-    }
-
-    [Fact]
-    public void Fedora_static_ip_goes_on_the_network_line()
-    {
-        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Anaconda, "Fedora", FedoraRelease: "45"), Account with { Network = Ip });
-        Assert.Contains("network --device=link --bootproto=static --ip=192.168.1.50 --netmask=255.255.255.0 --gateway=192.168.1.1 --nameserver=1.1.1.1,8.8.8.8 --activate --hostname=test-vm1\n", Text(plan, "ks.cfg"));
-    }
-
-    [Fact]
-    public void Opensuse_static_ip_goes_on_the_installer_command_line()
-    {
-        var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.AutoYast, "openSUSE"), Account with { Network = Ip }, Fixture("grub-opensuse-net.cfg"));
-        Assert.Contains("ifcfg=eth0=192.168.1.50/24,192.168.1.1,1.1.1.1", plan.Menu);
-        Assert.DoesNotContain("netsetup=dhcp", plan.Menu);
     }
 
     /// <summary>Runs against real ISOs: set GPUPVM_LINUX_ISOS to a folder of them.</summary>

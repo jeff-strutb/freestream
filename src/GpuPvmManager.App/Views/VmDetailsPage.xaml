@@ -249,6 +249,15 @@
                     </ui:CardControl.Header>
                     <ui:Button Content="Check GPU…" Command="{Binding VerifyGpuCommand}" IsEnabled="{Binding IsRunning}" />
                 </ui:CardControl>
+                <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding IsLinux, Converter={StaticResource BoolToVisibility}}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="Gather diagnostics from Linux" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock Text="Reads the driver, build and desktop logs over SSH into the file Export Diagnostics includes. It changes nothing in the guest." Style="{StaticResource Caption}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:Button Content="Gather Diagnostics…" Command="{Binding GatherGuestDiagnosticsCommand}" IsEnabled="{Binding IsRunning}" />
+                </ui:CardControl>
 
                 <!-- Advanced -->
                 <TextBlock Text="Advanced" Style="{StaticResource SectionHeader}" />

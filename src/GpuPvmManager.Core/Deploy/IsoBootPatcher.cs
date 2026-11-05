@@ -6,8 +6,8 @@ namespace GpuPvmManager.Core.Deploy;
 /// <summary>
 /// Changes the boot menu inside a copy of an installer ISO, in place, because Hyper-V has no way to pass kernel
 /// options. The new menu is padded to the old file's exact length, so no directory record, Rock Ridge, Joliet or
-/// FAT structure changes: only the menu's own bytes do. openSUSE keeps a second copy of the menu in its EFI boot
-/// image, and Debian and Ubuntu list its MD5 in md5sum.txt; both are kept in step.
+/// FAT structure changes: only the menu's own bytes do. An EFI boot image can hold a second copy of the menu, and
+/// Debian and Ubuntu list its MD5 in md5sum.txt; both are kept in step.
 /// </summary>
 public static class IsoBootPatcher
 {

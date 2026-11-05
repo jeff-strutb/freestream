@@ -422,7 +422,7 @@ public sealed class VmOperations(
             var setup = new SyncProgress<OperationProgress>(p => progress.Report(new ScriptProgress(
                 (int)((p.StepNumber - 1 + p.Percent / 100.0) / p.StepCount * 95), p.Text)));
             var status = await linuxGuests.SetupPartitionedAsync(vm with { State = VmState.Running }, gpu, address, 22, credential, setup, ct).ConfigureAwait(false);
-            if (!status.Working || !status.VulkanReady) _gpuSetupProblems[vmId] = status.Message;
+            if (!status.Working || !status.VulkanReady || !status.DesktopReady) _gpuSetupProblems[vmId] = status.Message;
 
             progress.Report(new ScriptProgress(97, $"Restarting {r.Name}"));
             await vms.SetPowerAsync(vmId, PowerAction.Shutdown, ct: ct).ConfigureAwait(false);

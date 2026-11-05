@@ -163,7 +163,7 @@ public sealed partial class LinuxSetupViewModel(
     public ObservableCollection<StepItem> Steps { get; } = StepItem.From(
     [
         ("connect", "Connect over SSH"), ("packages", "Install build tools and Mesa"), ("dxgkrnl", "Build and load dxgkrnl"),
-        ("libraries", "Install the D3D12 libraries"), ("drivers", "Copy the host driver"), ("vulkan", "Build the Vulkan driver"), ("verify", "Check the GPU"),
+        ("libraries", "Install the D3D12 libraries"), ("drivers", "Copy the host driver"), ("vulkan", "Build the Vulkan driver"), ("desktop", "Build the desktop's GPU driver"), ("verify", "Check the GPU"),
     ]);
 
     [ObservableProperty] private string _vmName = "";
@@ -215,7 +215,7 @@ public sealed partial class LinuxSetupViewModel(
             ProgressText = "";
             GuestLine = $"{g.PrettyName}, kernel {g.KernelRelease}";
             Connected = g.Family != LinuxFamily.Unknown;
-            if (!Connected) Error = new ErrorInfo($"{g.PrettyName} isn't supported", "The app sets up Debian/Ubuntu, Fedora/RHEL, Arch and openSUSE guests.", "", null);
+            if (!Connected) Error = new ErrorInfo($"{g.PrettyName} isn't supported", "The app can only build the GPU drivers on Ubuntu and Debian.", "", null);
         }
         catch (Exception ex)
         {

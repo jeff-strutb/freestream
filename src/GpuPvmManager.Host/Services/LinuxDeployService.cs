@@ -24,8 +24,6 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
         [
             Ubuntu(ct),
             One(Debian(ct)),
-            Fedora(ct),
-            One(OpenSuse(ct)),
         ];
         await Task.WhenAll(lookups.Select(t => t.ContinueWith(_ => { }, TaskScheduler.Default))).ConfigureAwait(false);
         foreach (var failed in lookups.Where(t => t.IsFaulted))
@@ -44,12 +42,6 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
 
     private async Task<DistroImage> Debian(CancellationToken ct) =>
         DistroCatalog.Debian(await downloads.GetStringAsync(DistroCatalog.DebianBase + "SHA256SUMS", ct: ct).ConfigureAwait(false));
-
-    private async Task<IReadOnlyList<DistroImage>> Fedora(CancellationToken ct) =>
-        DistroCatalog.Fedora(await downloads.GetStringAsync(DistroCatalog.FedoraFeed, ct: ct).ConfigureAwait(false));
-
-    private async Task<DistroImage> OpenSuse(CancellationToken ct) =>
-        DistroCatalog.OpenSuse(await downloads.GetStringAsync(DistroCatalog.OpenSuseIso + ".sha256", ct: ct).ConfigureAwait(false));
 
     /// <summary>Downloads an installer, or reuses an earlier download, and checks it against the publisher's checksum.</summary>
     public async Task<string> DownloadAsync(DistroImage image, string folder, IProgress<ScriptProgress>? progress, CancellationToken ct)

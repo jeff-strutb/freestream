@@ -62,7 +62,7 @@ public partial class VmDetailsViewModel(
     public string LinuxGpuSetupTitle => LinuxGpuSetUpRan ? "GPU setup has run in Linux" : "Set up the GPU in Linux";
     public string LinuxGpuSetupDetail => LinuxProfile is { DxgkrnlBranch: { } branch } p
         ? $"dxgkrnl from {branch}, WSL {p.WslVersion}. Run it again if a step failed or the GPU stops working."
-        : "Builds dxgkrnl and the Vulkan driver, installs the D3D12 libraries and Mesa, and copies the host driver, over SSH.";
+        : "Builds dxgkrnl and the Vulkan and desktop GPU drivers, installs the D3D12 libraries and Mesa, and copies the host driver, over SSH.";
     public bool ShowPartitionControls => !IsDedicated;
 
     partial void OnSelectedGuestOsChanged(string value)
@@ -524,6 +524,17 @@ public partial class VmDetailsViewModel(
                 Notice = $"GPU working: {gpu.FriendlyName} with driver {r.Device!.DriverVersion}.";
             else
                 Error = new ErrorInfo(r.Message, "Sync drivers, then restart the virtual machine.", r.Device?.InstanceId ?? "", null, Wpf.Ui.Controls.InfoBarSeverity.Warning);
+        });
+    }
+
+    [RelayCommand]
+    private async Task GatherGuestDiagnosticsAsync()
+    {
+        if (Vm is not { } vm || await syncFlow.GetLinuxAddressAsync(vm) is not { } at || syncFlow.GetCredential(vm) is not { } credential) return;
+        await RunBusyAsync(async _ =>
+        {
+            var path = await linux.GatherDiagnosticsAsync(vm, at.Address, at.Port, credential);
+            Notice = $"Saved {path}. Export Diagnostics on the Activity page includes it.";
         });
     }
 

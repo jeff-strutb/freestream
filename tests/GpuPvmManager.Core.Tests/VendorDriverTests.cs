@@ -79,10 +79,34 @@ public class VendorDriverTests
         Assert.Equal(expected, Core.Drivers.LinuxGuestPlan.VulkanOnGpu(probe));
 
     [Fact]
+    public void Desktop_mesa_is_patched_and_chosen_only_where_there_is_a_gpu()
+    {
+        var script = Core.Drivers.LinuxGuestPlan.BuildDesktop(Core.Drivers.LinuxFamily.Debian)!;
+        Assert.DoesNotContain("\r", script);
+        Assert.Contains("patch -p1 --dry-run < /var/tmp/gpupvm/mesa-desktop.patch", script);
+        Assert.Contains("-Dgallium-drivers=d3d12,softpipe", script);
+        Assert.Contains("libwayland-egl-backend-dev", script);
+        Assert.Contains("[ -e /dev/dxg ] && [ -f /opt/mesa-gpupvm/lib/x86_64-linux-gnu/libgbm.so.1 ]", script);
+        Assert.Contains("Before=display-manager.service", script);
+        Assert.DoesNotContain("build-dep", script);
+        Assert.Null(Core.Drivers.LinuxGuestPlan.BuildDesktop(Core.Drivers.LinuxFamily.Unknown));
+        var patch = System.Text.Encoding.UTF8.GetString(Core.Drivers.LinuxGuestPlan.MesaDesktopPatch());
+        Assert.StartsWith("--- a/src/gallium/auxiliary/target-helpers/sw_helper.h", patch);
+        Assert.DoesNotContain("\r", patch);
+    }
+
+    [Theory]
+    [InlineData("=== compile", null)]
+    [InlineData("=== install", "Installing the desktop's GPU driver")]
+    [InlineData("[274/548] Compiling C object nir.c.o", "Compiling the desktop's GPU driver: 274 of 548")]
+    public void Desktop_build_output_becomes_progress(string line, string? text) =>
+        Assert.Equal(text, Core.Drivers.LinuxGuestPlan.DesktopBuildStep(line)?.Text);
+
+    [Fact]
     public void Vulkan_is_built_only_where_it_has_been_written_for()
     {
         Assert.Contains("microsoft-experimental", Core.Drivers.LinuxGuestPlan.BuildVulkan(Core.Drivers.LinuxFamily.Debian));
-        Assert.Null(Core.Drivers.LinuxGuestPlan.BuildVulkan(Core.Drivers.LinuxFamily.Fedora));
+        Assert.Null(Core.Drivers.LinuxGuestPlan.BuildVulkan(Core.Drivers.LinuxFamily.Unknown));
     }
 
     [Fact]
@@ -171,10 +195,12 @@ public class LinuxGuestPlanTests
     }
 
     [Theory]
-    [InlineData("fedora", "", LinuxFamily.Fedora)]
-    [InlineData("rocky", "rhel centos fedora", LinuxFamily.Fedora)]
-    [InlineData("arch", "", LinuxFamily.Arch)]
-    [InlineData("opensuse-tumbleweed", "opensuse suse", LinuxFamily.Suse)]
+    [InlineData("debian", "", LinuxFamily.Debian)]
+    [InlineData("linuxmint", "ubuntu debian", LinuxFamily.Debian)]
+    [InlineData("fedora", "", LinuxFamily.Unknown)]
+    [InlineData("rocky", "rhel centos fedora", LinuxFamily.Unknown)]
+    [InlineData("arch", "", LinuxFamily.Unknown)]
+    [InlineData("opensuse-tumbleweed", "opensuse suse", LinuxFamily.Unknown)]
     [InlineData("nixos", "", LinuxFamily.Unknown)]
     public void Families(string id, string like, LinuxFamily expected) =>
         Assert.Equal(expected, new LinuxGuestInfo(id, like, "", "6.8.0").Family);

@@ -11,7 +11,7 @@ using Renci.SshNet;
 
 namespace GpuPvmManager.Host.Services;
 
-public sealed record LinuxGpuStatus(bool Working, string Message, string Detail, bool VulkanReady = false);
+public sealed record LinuxGpuStatus(bool Working, string Message, string Detail, bool VulkanReady = false, bool DesktopReady = false);
 
 /// <summary>
 /// Linux guests over SSH (password from the native credential prompt; sudo uses the same password). Partitioned
@@ -27,6 +27,7 @@ public sealed class LinuxGuestService(
     ManifestStore manifests,
     GuestProfileStore profiles,
     DriverSyncService drivers,
+    AppPaths paths,
     ILogger<LinuxGuestService> log)
 {
     // On disk: /tmp can be held in memory, and the driver store is gigabytes.
@@ -161,7 +162,7 @@ public sealed class LinuxGuestService(
     {
         var op = journal.Begin(OperationKinds.GuestDriver, $"Set up {gpu.FriendlyName} in {vm.Name} (Linux)", vm.Id, vm.Name,
             [("connect", "Connect over SSH"), ("packages", "Install build tools and Mesa"), ("dxgkrnl", "Build and load dxgkrnl"),
-             ("libraries", "Install the D3D12 libraries"), ("drivers", "Copy the host driver"), ("vulkan", "Build the Vulkan driver"), ("verify", "Check the GPU")]);
+             ("libraries", "Install the D3D12 libraries"), ("drivers", "Copy the host driver"), ("vulkan", "Build the Vulkan driver"), ("desktop", "Build the desktop's GPU driver"), ("verify", "Check the GPU")]);
         void Report(string step, int pct, string text) => progress?.Report(new OperationProgress(op, step,
             op.Steps.FindIndex(x => x.Name == step) + 1, op.Steps.Count, pct, text));
         try
@@ -169,7 +170,7 @@ public sealed class LinuxGuestService(
             using var s = await journal.RunStepAsync(op, "connect", () => ConnectAsync(address, port, credential, ct)).ConfigureAwait(false);
             var guest = await DetectAsync(s, ct).ConfigureAwait(false);
             if (guest.Family == LinuxFamily.Unknown)
-                throw new InvalidOperationException($"{guest.PrettyName} isn't a distribution the app can set up (Debian/Ubuntu, Fedora/RHEL, Arch, openSUSE).");
+                throw new InvalidOperationException($"{guest.PrettyName} isn't a distribution the app can build the GPU drivers on (Ubuntu and Debian).");
             if (guest.KernelVersion is not { } kernel)
                 throw new InvalidOperationException($"Can't read the kernel version from \"{guest.KernelRelease}\".");
 
@@ -245,6 +246,10 @@ public sealed class LinuxGuestService(
             var vulkanProblem = await journal.RunStepAsync(op, "vulkan", () =>
                 BuildVulkanAsync(s, guest, (pct, text) => Report("vulkan", pct, text), ct)).ConfigureAwait(false);
 
+            // The same: without this, programs still have OpenGL through gpu-run and the desktop stays on the CPU.
+            var desktopProblem = await journal.RunStepAsync(op, "desktop", () =>
+                BuildDesktopAsync(s, guest, (pct, text) => Report("desktop", pct, text), ct)).ConfigureAwait(false);
+
             var status = await journal.RunStepAsync(op, "verify", async () =>
             {
                 Report("verify", 10, "Making the GPU the default for programs");
@@ -254,26 +259,58 @@ public sealed class LinuxGuestService(
             }).ConfigureAwait(false);
             if (vulkanProblem is not null)
                 status = status with { Message = $"{status.Message} {vulkanProblem.Reason}", Detail = $"{status.Detail}\n{vulkanProblem.Detail}".Trim() };
+            if (desktopProblem is not null)
+                status = status with { Message = $"{status.Message} {desktopProblem.Reason}", Detail = $"{status.Detail}\n{desktopProblem.Detail}".Trim() };
             profiles.Update(vm.Id, p => p with { DxgkrnlBranch = branch, WslVersion = wslVersion });
             await SudoAsync(s, LinuxAutoinstall.RemoveAddressReport, ct).ConfigureAwait(false);
+            if (!status.Working || !status.VulkanReady || !status.DesktopReady) await TryGatherDiagnosticsAsync(vm, address, port, credential, ct).ConfigureAwait(false);
             journal.Complete(op, OperationState.Succeeded);
             return status;
         }
         catch (Exception ex)
         {
             log.LogError(ex, "Linux GPU setup failed for {Vm}", vm.Name);
+            if (ex is not OperationCanceledException) await TryGatherDiagnosticsAsync(vm, address, port, credential, CancellationToken.None).ConfigureAwait(false);
             journal.Complete(op, ex is OperationCanceledException ? OperationState.Cancelled : OperationState.Failed, ex.Message);
             throw;
         }
     }
 
-    private sealed record VulkanProblem(string Reason, string Detail);
+    /// <summary>
+    /// Reads what explains a GPU problem from the guest into the app's log folder, which Export Diagnostics includes.
+    /// Returns the file it wrote.
+    /// </summary>
+    public async Task<string> GatherDiagnosticsAsync(VmInfo vm, string address, int port, GuestCredential credential, CancellationToken ct = default)
+    {
+        using var s = await ConnectAsync(address, port, credential, ct).ConfigureAwait(false);
+        var text = await SudoAsync(s, LinuxGuestPlan.GuestDiagnostics, ct).ConfigureAwait(false);
+        var safeName = string.Concat(vm.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+        Directory.CreateDirectory(paths.Logs);
+        var path = Path.Combine(paths.Logs, $"guest-{safeName}-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+        await File.WriteAllTextAsync(path, text, ct).ConfigureAwait(false);
+        return path;
+    }
+
+    /// <summary>After a setup problem. Gathering is extra, so its own failure never replaces the problem it's explaining.</summary>
+    private async Task TryGatherDiagnosticsAsync(VmInfo vm, string address, int port, GuestCredential credential, CancellationToken ct)
+    {
+        try
+        {
+            log.LogInformation("Guest diagnostics for {Vm}: {Path}", vm.Name, await GatherDiagnosticsAsync(vm, address, port, credential, ct).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning(ex, "Couldn't gather guest diagnostics from {Vm}", vm.Name);
+        }
+    }
+
+    private sealed record BuildProblem(string Reason, string Detail);
 
     /// <summary>Builds the Vulkan driver in the guest. Null when it's there; otherwise why it isn't.</summary>
-    private async Task<VulkanProblem?> BuildVulkanAsync(Session s, LinuxGuestInfo guest, Action<int, string> report, CancellationToken ct)
+    private async Task<BuildProblem?> BuildVulkanAsync(Session s, LinuxGuestInfo guest, Action<int, string> report, CancellationToken ct)
     {
         if (LinuxGuestPlan.BuildVulkan(guest.Family) is not { } script)
-            return new VulkanProblem($"The app can't build the Vulkan driver on {guest.PrettyName} yet, only on Ubuntu and Debian.", "");
+            return new BuildProblem($"The app can't build the Vulkan driver on {guest.PrettyName} yet, only on Ubuntu and Debian.", "");
 
         Upload(s, $"{Staging}/build-dzn.sh", Encoding.UTF8.GetBytes(script));
         var percent = 0;
@@ -291,7 +328,34 @@ public sealed class LinuxGuestService(
         {
             var tail = await SudoAsync(s, $"tail -15 {LinuxGuestPlan.DznBuildLog}", ct).ConfigureAwait(false);
             log.LogError(ex, "The Vulkan driver didn't build on {Guest}: {Log}", guest.PrettyName, tail);
-            return new VulkanProblem($"The Vulkan driver didn't build. The log is {LinuxGuestPlan.DznBuildLog} in the guest.", tail.Trim());
+            return new BuildProblem($"The Vulkan driver didn't build. The log is {LinuxGuestPlan.DznBuildLog} in the guest.", tail.Trim());
+        }
+    }
+
+    /// <summary>Builds and selects the Mesa that puts the desktop and login screen on the GPU. Null when it's there; otherwise why it isn't.</summary>
+    private async Task<BuildProblem?> BuildDesktopAsync(Session s, LinuxGuestInfo guest, Action<int, string> report, CancellationToken ct)
+    {
+        if (LinuxGuestPlan.BuildDesktop(guest.Family) is not { } script)
+            return new BuildProblem($"The app can't put the desktop on the GPU on {guest.PrettyName}.", "");
+
+        Upload(s, $"{Staging}/{LinuxGuestPlan.DesktopPatchFile}", LinuxGuestPlan.MesaDesktopPatch());
+        Upload(s, $"{Staging}/build-desktop.sh", Encoding.UTF8.GetBytes(script));
+        var percent = 0;
+        try
+        {
+            await SudoAsync(s, $"bash {Staging}/build-desktop.sh", ct, line =>
+            {
+                var step = LinuxGuestPlan.DesktopBuildStep(line);
+                if (step is not null) percent = step.Value.Percent;
+                report(percent, step?.Text ?? Shorten(line));
+            }).ConfigureAwait(false);
+            return null;
+        }
+        catch (InvalidOperationException ex)
+        {
+            var tail = await SudoAsync(s, $"tail -15 {LinuxGuestPlan.DesktopBuildLog}", ct).ConfigureAwait(false);
+            log.LogError(ex, "The desktop's GPU driver didn't build on {Guest}: {Log}", guest.PrettyName, tail);
+            return new BuildProblem($"The desktop stays on the CPU: its GPU driver didn't build. The log is {LinuxGuestPlan.DesktopBuildLog} in the guest.", tail.Trim());
         }
     }
 
@@ -361,12 +425,15 @@ public sealed class LinuxGuestService(
         var renderer = (await RunAsync(s, LinuxGuestPlan.RendererProbe, ct).ConfigureAwait(false)).Trim();
         var vulkanProbe = (await RunAsync(s, LinuxGuestPlan.VulkanProbe, ct).ConfigureAwait(false)).Trim();
         var vulkan = LinuxGuestPlan.VulkanOnGpu(vulkanProbe);
+        var desktop = (await RunAsync(s, LinuxGuestPlan.DesktopProbe, ct).ConfigureAwait(false)).Trim();
+        var desktopReady = desktop.Contains("D3D12", StringComparison.Ordinal);
+        var desktopText = desktopReady ? " The login screen and desktop use the GPU once the virtual machine has restarted." : "";
         return LinuxGuestPlan.RendersOnGpu(renderer) switch
         {
             true when vulkan is not null => new LinuxGpuStatus(true,
-                $"The GPU is rendering in Linux with OpenGL and {vulkan}. Vulkan uses Mesa's experimental Dozen driver, which has no tessellation.",
-                $"{renderer}\n{vulkanProbe}".Trim(), VulkanReady: true),
-            true => new LinuxGpuStatus(true, "The GPU is rendering in Linux with OpenGL. Vulkan isn't working.", renderer),
+                $"The GPU is rendering in Linux with OpenGL and {vulkan}. Vulkan uses Mesa's experimental Dozen driver, which has no tessellation.{desktopText}",
+                $"{renderer}\n{vulkanProbe}\n{desktop}".Trim(), VulkanReady: true, DesktopReady: desktopReady),
+            true => new LinuxGpuStatus(true, $"The GPU is rendering in Linux with OpenGL. Vulkan isn't working.{desktopText}", $"{renderer}\n{desktop}".Trim(), DesktopReady: desktopReady),
             false => new LinuxGpuStatus(false, "The GPU device is there, but Linux is still rendering on the CPU.", renderer),
             _ => new LinuxGpuStatus(false, "The GPU device is there, but the app couldn't confirm that anything renders on it.", out1.Trim()),
         };
