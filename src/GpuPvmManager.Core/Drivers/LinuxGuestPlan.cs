@@ -126,6 +126,9 @@ public static class LinuxGuestPlan
     public const string EnableD3d12 =
         "set -e; rm -f /etc/environment.d/90-gpupvm-d3d12.conf /etc/profile.d/gpupvm-d3d12.sh '/etc/systemd/user/org.gnome.Shell@wayland.service.d/gpupvm.conf'; " +
         $"printf '#!/bin/sh\\nexport GALLIUM_DRIVER=d3d12\\n[ -f {DznIcd} ] && export VK_DRIVER_FILES={DznIcd}\\nexec \"$@\"\\n' > /usr/local/bin/gpu-run; chmod 755 /usr/local/bin/gpu-run; " +
+        // Registered system-wide so programs started from the desktop see the GPU first. The compositor and GTK draw with
+        // OpenGL, so this doesn't touch them: GTK turns Dozen down for having no dmabuf support.
+        $"if [ -f {DznIcd} ]; then mkdir -p /etc/vulkan/icd.d; ln -sf {DznIcd} /etc/vulkan/icd.d/dzn_icd.x86_64.json; fi; " +
         "for f in /etc/bash.bashrc /etc/bashrc; do if [ -f \"$f\" ] && ! grep -q gpupvm-d3d12 \"$f\"; then " +
         "echo '[ -n \"$PS1\" ] && export GALLIUM_DRIVER=d3d12 # gpupvm-d3d12' >> \"$f\"; fi; " +
         "if [ -f \"$f\" ] && ! grep -q gpupvm-vulkan \"$f\"; then " +

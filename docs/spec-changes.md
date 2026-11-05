@@ -178,8 +178,10 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   ran it end to end on a clean Ubuntu 26.04.1 Desktop guest with a static IP (2026-11-05, read in the guest): gnome-shell on
   D3D12 with no libLLVM, boot service ran and succeeded, about 74 s for the step by the guest's clock. Not done: the boot
   service's fallback with a GPU actually removed, an Ubuntu Mesa update (the /opt copy keeps working but stops getting fixes
-  until rebuilt), Debian's Mesa (a different version fails at the patch step and setup says so), and desktop-launched Vulkan
-  programs, which still see only lavapipe unless started with `gpu-run`.
+  until rebuilt), and Debian's Mesa (a different version fails at the patch step and setup says so).
+- [ ] Dozen registered system-wide in /etc/vulkan/icd.d, so desktop-launched Vulkan programs get the GPU with no `gpu-run`.
+  By hand on that guest, across a reboot: Dozen lists first, ahead of lavapipe, vkcube picks the 7900 XTX with nothing set,
+  and gnome-shell has no Vulkan driver loaded. Setup does this now, compiled only. Real games and Proton are untested.
 - [ ] Vulkan is limited. Setup builds Mesa's Dozen driver (dzn) from the distribution's source into /opt/mesa-dzn, because
   Ubuntu doesn't ship it. On a 7900 XTX it offers Vulkan 1.2, not conformant, with no tessellation, transform feedback or
   robustness2. vkcube runs on Wayland and vkmark's clear scene on X and Wayland. vkmark's full default set ran once on
