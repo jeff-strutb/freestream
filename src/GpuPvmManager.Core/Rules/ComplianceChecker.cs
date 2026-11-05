@@ -91,8 +91,13 @@ public static class ComplianceChecker
                 "The next policy refresh can revert the fix. Ask a domain administrator to set both values to 0 in the GPO.",
                 false));
 
+        var linuxNotSetUp = vm.GuestOs == GuestOs.Linux && vm.DriverStatus is DriverSyncStatus.CantRead or DriverSyncStatus.NeverSynced;
         switch (vm.DriverStatus)
         {
+            case DriverSyncStatus.CantRead or DriverSyncStatus.NeverSynced when linuxNotSetUp:
+                issues.Add(new(ComplianceIssueKind.DriverSync, "The GPU isn't set up in Linux yet",
+                    "Select Fix to set it up. The app connects over SSH, installs what the GPU needs and copies the host's driver. It shows each step and takes several minutes.", true));
+                break;
             case DriverSyncStatus.CantRead:
                 issues.Add(new(ComplianceIssueKind.DriverSync, "GPU driver hasn't been checked",
                     "The app has no record of this guest's driver and can only read its disk while it's off. Shut it down and open this page again to check, or select Fix to copy the host's driver now.", true));

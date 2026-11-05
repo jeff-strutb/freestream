@@ -6,6 +6,7 @@ using GpuPvmManager.Core.Drivers;
 using GpuPvmManager.Core.Models;
 using GpuPvmManager.Core.Rules;
 using GpuPvmManager.Core.Validation;
+using GpuPvmManager.Host.PowerShell;
 using GpuPvmManager.Host.Services;
 using Wpf.Ui.Controls;
 using System.Windows.Threading;
@@ -178,6 +179,44 @@ public partial class VmDetailsViewModel(
         $"Virtual hard disk: {Vm.DiskPath ?? "none"}";
 
     private InventorySnapshot? Snapshot { get; set; }
+
+    /// <summary>Follows Hyper-V while the page is open, so its state doesn't go stale.</summary>
+    public void StartFollowing()
+    {
+        _follow ??= new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, async (_, _) => await FollowAsync(), _ui);
+        _follow.Start();
+    }
+
+    public void StopFollowing() => _follow?.Stop();
+
+    private async Task FollowAsync()
+    {
+        if (_following || IsBusy || IsLoading || Vm is null || Host is null) return;
+        _following = true;
+        try
+        {
+            var fresh = await inventory.LoadVmAsync(_vmId, Host, readGuest: false);
+            if (IsBusy || IsLoading || Vm?.Id != fresh.Id) return;
+            Vm = fresh;
+            if (!Issues.Select(i => i.Issue).SequenceEqual(fresh.Issues))
+            {
+                Issues.Clear();
+                foreach (var i in fresh.Issues) Issues.Add(new IssueRow(i));
+            }
+            NotifyAll();
+        }
+        catch (Exception ex) when (ex is ScriptFailedException or InvalidOperationException)
+        {
+            // The next tick tries again; a real problem shows on Refresh.
+        }
+        finally
+        {
+            _following = false;
+        }
+    }
+
+    private DispatcherTimer? _follow;
+    private bool _following;
 
     public async Task LoadAsync(Guid vmId)
     {
@@ -389,6 +428,10 @@ public partial class VmDetailsViewModel(
                 break;
             case ComplianceIssueKind.DevicePolicy:
                 await ApplyPolicyFixAsync();
+                break;
+            // A guest that's never been set up needs everything, not just the driver files.
+            case ComplianceIssueKind.DriverSync when vm.GuestOs == GuestOs.Linux && profiles.Get(vm.Id).DxgkrnlBranch is null:
+                await SetUpLinuxGpuAsync();
                 break;
             case ComplianceIssueKind.DriverSync:
                 await SyncDriversCoreAsync(preferDirect: vm.DriverStatus == DriverSyncStatus.CantRead && vm.IsRunning);
@@ -602,7 +645,7 @@ public partial class VmDetailsViewModel(
         Error = null;
         Notice = null;
         ProgressIndeterminate = true;
-        StepText = "";
+        StepText = "Working";
         ApplyCommand.NotifyCanExecuteChanged();
         var progress = Ui.Progress<OperationProgress>(_ui, p =>
         {

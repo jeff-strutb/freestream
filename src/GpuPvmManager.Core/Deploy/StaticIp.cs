@@ -43,6 +43,16 @@ public static partial class InstallerLog
         return new InstallerStep(char.ToUpperInvariant(text[0]) + text[1..], percent);
     }
 
+    /// <summary>The address a guest reports over COM1, or null for any other line.</summary>
+    public static string? ParseAddress(string line)
+    {
+        var m = Address().Match(line);
+        return m.Success ? m.Groups["ip"].Value : null;
+    }
+
+    [GeneratedRegex(@"GPUPVM-IP (?<ip>\d{1,3}(\.\d{1,3}){3})")]
+    private static partial Regex Address();
+
     [GeneratedRegex(@"(?<path>subiquity/[^\s:]+):\s*(?<text>.*)$")]
     private static partial Regex Event();
 }

@@ -87,6 +87,48 @@ public static class LinuxIsoDetector
 /// </summary>
 public static partial class LinuxAutoinstall
 {
+    private const string ReportScript = """
+        #!/bin/sh
+        # Tells GPU-P VM Manager this machine's address. Hyper-V can't: Data Exchange is off. The app removes this.
+        i=0
+        while [ $i -lt 120 ]; do
+            a=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+            [ -n "$a" ] && echo "GPUPVM-IP $a" > /dev/ttyS0
+            i=$((i + 1))
+            sleep 5
+        done
+
+        """;
+
+    private const string ReportUnit = """
+        [Unit]
+        Description=Report this machine's address to GPU-P VM Manager
+        After=network-online.target
+        [Service]
+        ExecStart=/usr/local/sbin/gpupvm-ip
+        [Install]
+        WantedBy=multi-user.target
+
+        """;
+
+    /// <summary>Removes the address report once the app has what it needs.</summary>
+    public const string RemoveAddressReport =
+        "rm -f /etc/systemd/system/multi-user.target.wants/gpupvm-ip.service /etc/systemd/system/gpupvm-ip.service /usr/local/sbin/gpupvm-ip";
+
+    /// <summary>
+    /// A shell command that installs the address report under <paramref name="root"/> (/target from an installer, empty
+    /// in a chroot). Base64 and a plain symlink, so it survives every installer's quoting and needs no running systemd.
+    /// </summary>
+    public static string InstallAddressReport(string root)
+    {
+        static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s.Replace("\r\n", "\n")));
+        return $"mkdir -p {root}/usr/local/sbin {root}/etc/systemd/system/multi-user.target.wants; "
+               + $"echo {B64(ReportScript)} | base64 -d > {root}/usr/local/sbin/gpupvm-ip; "
+               + $"chmod 755 {root}/usr/local/sbin/gpupvm-ip; "
+               + $"echo {B64(ReportUnit)} | base64 -d > {root}/etc/systemd/system/gpupvm-ip.service; "
+               + $"ln -sf /etc/systemd/system/gpupvm-ip.service {root}/etc/systemd/system/multi-user.target.wants/gpupvm-ip.service";
+    }
+
     public const string DebianSeedLabel = "GPUPVMSEED";
     private const string DebianSeedFile = "preseed.img";
 
@@ -165,6 +207,7 @@ public static partial class LinuxAutoinstall
                 .Append($"        routes:\n          - to: default\n            via: {ip.Gateway}\n")
                 .Append($"        nameservers:\n          addresses: [{string.Join(", ", ip.Dns)}]\n");
         if (addDesktop) user.Append("  packages:\n    - ubuntu-desktop-minimal\n");
+        user.Append("  late-commands:\n").Append($"    - sh -c '{InstallAddressReport("/target")}'\n");
         user.Append("  shutdown: poweroff\n");
         var meta = $"instance-id: {Guid.NewGuid():N}\nlocal-hostname: {Host(a)}\n";
         var files = new Dictionary<string, byte[]> { ["user-data"] = Utf8(user.ToString()), ["meta-data"] = Utf8(meta) };
@@ -212,6 +255,7 @@ public static partial class LinuxAutoinstall
             d-i grub-installer/only_debian boolean true
             d-i grub-installer/bootdev string default
             d-i grub-installer/force-efi-extra-removable boolean true
+            d-i preseed/late_command string {{InstallAddressReport("/target")}}
             d-i finish-install/reboot_in_progress note
             d-i debian-installer/exit/poweroff boolean true
 
@@ -254,6 +298,10 @@ public static partial class LinuxAutoinstall
             %packages --ignoremissing
             {environment}
             openssh-server
+            %end
+
+            %post
+            {InstallAddressReport("")}
             %end
 
             """;
@@ -302,6 +350,10 @@ public static partial class LinuxAutoinstall
                     new XElement(y + "zones", Type("list"), new XElement(y + "zone",
                         new XElement(y + "name", "public"),
                         new XElement(y + "services", Type("list"), new XElement(y + "service", "ssh"))))),
+                new XElement(y + "scripts", new XElement(y + "chroot-scripts", Type("list"), new XElement(y + "script",
+                    new XElement(y + "chrooted", new XAttribute(c + "type", "boolean"), "true"),
+                    new XElement(y + "filename", "gpupvm-ip"),
+                    new XElement(y + "source", InstallAddressReport(""))))),
                 new XElement(y + "users", Type("list"), User("root"), User(a.UserName))));
         var xml = new StringBuilder();
         using (var w = new Utf8Writer(xml)) doc.Save(w);

@@ -212,7 +212,7 @@
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="Set up the GPU in Linux" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                            <TextBlock Text="Builds dxgkrnl, installs the D3D12 libraries and Mesa, and copies the host driver, over SSH." Style="{StaticResource Caption}" />
+                            <TextBlock Text="Builds dxgkrnl and the Vulkan driver, installs the D3D12 libraries and Mesa, and copies the host driver, over SSH." Style="{StaticResource Caption}" />
                         </StackPanel>
                     </ui:CardControl.Header>
                     <ui:Button Content="Set Up GPU in Linux…" Command="{Binding SetUpLinuxGpuCommand}" Appearance="Primary" />

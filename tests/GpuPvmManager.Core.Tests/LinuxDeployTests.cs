@@ -364,6 +364,25 @@ public class LinuxDeployTests
         Assert.Contains("UEFI", check.Reason);
     }
 
+    [Theory]
+    [InlineData("GPUPVM-IP 192.168.1.25", "192.168.1.25")]
+    [InlineData("noise GPUPVM-IP 10.0.0.7", "10.0.0.7")]
+    [InlineData("start: subiquity/Install/install: installing", null)]
+    public void Guest_address_is_read_from_com1(string line, string? address) =>
+        Assert.Equal(address, InstallerLog.ParseAddress(line));
+
+    [Fact]
+    public void Every_installer_arranges_the_address_report()
+    {
+        var install = LinuxAutoinstall.InstallAddressReport("/target");
+        Assert.Contains("/target/usr/local/sbin/gpupvm-ip", install);
+        Assert.DoesNotContain("'", install);
+        Assert.Contains(install, Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Subiquity, "U"), Account, Fixture("grub-ubuntu-26.04.cfg")), "user-data"));
+        Assert.Contains("d-i preseed/late_command string " + install + "\n", Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "D"), Account, Fixture("grub-debian-13.cfg")), "preseed.img"));
+        Assert.Contains("%post\n" + LinuxAutoinstall.InstallAddressReport("") + "\n%end", Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Anaconda, "Fedora", FedoraRelease: "45"), Account), "ks.cfg"));
+        Assert.Contains("gpupvm-ip", Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.AutoYast, "S"), Account, Fixture("grub-opensuse-net.cfg")), "autoinst.xml"));
+    }
+
     private static readonly StaticIp Ip = new("192.168.1.50", 24, "192.168.1.1", ["1.1.1.1", "8.8.8.8"]);
 
     [Theory]

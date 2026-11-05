@@ -166,6 +166,38 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
         }
     }
 
+    /// <summary>Waits for a guest to report its address over COM1; null if it hasn't by the time it's given.</summary>
+    public async Task<string?> WaitForAddressAsync(Guid vmId, TimeSpan timeout, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout);
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    await using var pipe = new NamedPipeClientStream(".", PipeName(vmId), PipeDirection.In, PipeOptions.Asynchronous);
+                    await pipe.ConnectAsync(5000, limit.Token).ConfigureAwait(false);
+                    using var reader = new StreamReader(pipe);
+                    while (await reader.ReadLineAsync(limit.Token).ConfigureAwait(false) is { } line)
+                        if (InstallerLog.ParseAddress(line) is { } address) return address;
+                }
+                catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3), limit.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    public Task ClearSerialAsync(Guid vmId, CancellationToken ct) =>
+        runner.RunRawAsync(ScriptNames.SetVmInstallMedia, new { action = "clearSerial", vmId = vmId.ToString() }, ScriptAccess.Write, ct: ct);
+
     public string InstallIso(string folder) => File.ReadAllText(Path.Combine(folder, UsedIsoNote)).Trim();
 
     public Task AttachSeedAsync(Guid vmId, string folder, CancellationToken ct) =>

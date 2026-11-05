@@ -23,9 +23,14 @@ public partial class VmDetailsPage : Page, INavigationAware
     public async Task OnNavigatedToAsync()
     {
         if (_shell.SelectedVmId is { } id) await ViewModel.LoadAsync(id);
+        ViewModel.StartFollowing();
     }
 
-    public Task OnNavigatedFromAsync() => Task.CompletedTask;
+    public Task OnNavigatedFromAsync()
+    {
+        ViewModel.StopFollowing();
+        return Task.CompletedTask;
+    }
 
     private async void FixIssue_Click(object sender, RoutedEventArgs e)
     {

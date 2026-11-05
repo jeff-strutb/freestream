@@ -90,6 +90,7 @@ public sealed class VmOperations(
     GuestProfileStore profiles,
     LinuxDeployService linux,
     OsLibraryService library,
+    LinuxGuestService linuxGuests,
     ILogger<VmOperations> log)
 {
     private static readonly JsonSerializerOptions RequestJson = new(ScriptProtocol.JsonOptions);
@@ -106,6 +107,7 @@ public sealed class VmOperations(
         public const string Graphics = "graphics";
         public const string Drivers = "drivers";
         public const string Install = "install";
+        public const string GpuSetup = "gpuSetup";
         public const string Finish = "finish";
     }
 
@@ -121,6 +123,7 @@ public sealed class VmOperations(
         (CreateSteps.Graphics, "Graphics"),
         (CreateSteps.Drivers, "Drivers"),
         (CreateSteps.Install, "Install the operating system"),
+        (CreateSteps.GpuSetup, "Set up the GPU"),
         (CreateSteps.Finish, "Finish"),
     ];
 
@@ -164,7 +167,7 @@ public sealed class VmOperations(
         var vmId = op.Created.VmId ?? Guid.Empty;
         var report = Reporter(op, progress);
 
-        bool Pending(string step) => op.Steps.First(s => s.Name == step).State is not (StepState.Done or StepState.Skipped);
+        bool Pending(string step) => op.Steps.Any(s => s.Name == step && s.State is not (StepState.Done or StepState.Skipped));
 
         try
         {
@@ -330,6 +333,14 @@ public sealed class VmOperations(
                 }).ConfigureAwait(false);
             }
 
+            ct.ThrowIfCancellationRequested();
+            if (Pending(CreateSteps.GpuSetup))
+            {
+                if (!r.LinuxSilent) journal.SkipStep(op, CreateSteps.GpuSetup, "Not needed");
+                else await journal.RunStepAsync(op, CreateSteps.GpuSetup, () =>
+                    SetUpLinuxGpuAsync(vmId, snapshot.Host, gpu, r, Sub(report, CreateSteps.GpuSetup), ct)).ConfigureAwait(false);
+            }
+
             if (Pending(CreateSteps.Finish))
                 await journal.RunStepAsync(op, CreateSteps.Finish, () => Task.CompletedTask).ConfigureAwait(false);
 
@@ -379,6 +390,74 @@ public sealed class VmOperations(
     }
 
     private static readonly TimeSpan LinuxInstallTimeout = TimeSpan.FromHours(3);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, string> _gpuSetupProblems = new();
+
+    /// <summary>Why a new VM's automatic GPU setup didn't finish, if it didn't. The VM itself is fine.</summary>
+    public string? GpuSetupProblem(Guid vmId) => _gpuSetupProblems.GetValueOrDefault(vmId);
+
+    /// <summary>
+    /// The rest of an automatic Linux install: boots the new guest, finds it, and sets up its GPU with the account the
+    /// install made. A failure here doesn't undo the VM, which works without a GPU and can be set up again from its page.
+    /// </summary>
+    private async Task SetUpLinuxGpuAsync(Guid vmId, HostInfo host, PartitionableGpu? gpu, CreateVmRequest r, IProgress<ScriptProgress> progress, CancellationToken ct)
+    {
+        try
+        {
+            if (gpu is null) return;
+            if (r.AdminPassword is null)
+                throw new InvalidOperationException("The app was restarted during the install, so it no longer has the password.");
+
+            progress.Report(new ScriptProgress(0, $"Starting {r.Name}"));
+            var vm = await vms.GetVmAsync(vmId, host, readGuest: false, ct).ConfigureAwait(false);
+            if (vm.IsOff) await vms.SetPowerAsync(vmId, PowerAction.Start, ct: ct).ConfigureAwait(false);
+
+            progress.Report(new ScriptProgress(1, $"Waiting for {r.Name} to reach the network"));
+            var address = r.StaticIp?.Address ?? await linux.WaitForAddressAsync(vmId, TimeSpan.FromMinutes(5), ct).ConfigureAwait(false)
+                ?? throw new InvalidOperationException($"{r.Name} didn't report its address. Check it's connected to a switch with DHCP.");
+            profiles.Update(vmId, p => p with { LinuxAddress = address });
+
+            var credential = new GuestCredential(r.AdminName!, r.AdminPassword);
+            await WaitForSshAsync(address, progress, ct).ConfigureAwait(false);
+            var setup = new SyncProgress<OperationProgress>(p => progress.Report(new ScriptProgress(
+                (int)((p.StepNumber - 1 + p.Percent / 100.0) / p.StepCount * 95), p.Text)));
+            var status = await linuxGuests.SetupPartitionedAsync(vm with { State = VmState.Running }, gpu, address, 22, credential, setup, ct).ConfigureAwait(false);
+            if (!status.Working || !status.VulkanReady) _gpuSetupProblems[vmId] = status.Message;
+
+            progress.Report(new ScriptProgress(97, $"Restarting {r.Name}"));
+            await vms.SetPowerAsync(vmId, PowerAction.Shutdown, ct: ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogError(ex, "Automatic GPU setup failed for {Vm}", r.Name);
+            _gpuSetupProblems[vmId] = ex.Message;
+            await vms.SetPowerAsync(vmId, PowerAction.TurnOff, ct: ct).ConfigureAwait(false);
+        }
+        await linux.ClearSerialAsync(vmId, ct).ConfigureAwait(false);
+        await vms.SetPowerAsync(vmId, PowerAction.Start, ct: ct).ConfigureAwait(false);
+    }
+
+    private static async Task WaitForSshAsync(string address, IProgress<ScriptProgress> progress, CancellationToken ct)
+    {
+        progress.Report(new ScriptProgress(2, $"Waiting for SSH on {address}"));
+        var until = DateTimeOffset.UtcNow.AddMinutes(5);
+        while (true)
+        {
+            try
+            {
+                using var tcp = new System.Net.Sockets.TcpClient();
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(TimeSpan.FromSeconds(5));
+                await tcp.ConnectAsync(address, 22, attempt.Token).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is System.Net.Sockets.SocketException or OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                if (DateTimeOffset.UtcNow > until) throw new InvalidOperationException($"SSH didn't answer on {address} after 5 minutes.", ex);
+                await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+            }
+        }
+    }
 
     /// <summary>Remove partially created virtual machine: deletes only what this run created.</summary>
     public async Task RollBackAsync(OperationRecord op, CancellationToken ct = default)

@@ -528,7 +528,9 @@ public partial class NewVmViewModel(
             L($"Rules applied: guest-controlled cache types on, low MMIO 1 GB, high MMIO {Display.Bytes(MmioSizing.HighMmioBytes(gpu.VramBytes))}, automatic stop action Turn off, checkpoints off (R5, R6)");
             L("Partition adapter added by instance path with normalized allocation values (R7, R9, R10)");
             L(IsLinux
-                ? "Drivers: after Linux is installed, Set Up GPU in Linux on the virtual machine's page builds dxgkrnl and copies the host driver over SSH"
+                ? ShowCredentials
+                    ? "Drivers: set up automatically after Linux installs: the app builds dxgkrnl and copies the host driver over SSH"
+                    : "Drivers: after Linux is installed, Set Up GPU in Linux on the virtual machine's page builds dxgkrnl and copies the host driver over SSH"
                 : ShowCredentials
                     ? "Host GPU driver copied offline before Windows first starts (R11)"
                     : "Drivers: copy them after Windows is installed and the virtual machine is shut down (R11)");
@@ -578,7 +580,7 @@ public partial class NewVmViewModel(
         var progress = Ui.Progress<OperationProgress>(_ui, p =>
         {
             ProgressIndeterminate = false;
-            IsInstalling = request.LinuxSilent && p.StepNumber == p.StepCount - 1;
+            IsInstalling = request.LinuxSilent && p.StepName is VmOperations.CreateSteps.Install or VmOperations.CreateSteps.GpuSetup;
             // The install is most of the wait, so the bar shows it alone rather than one step's slice.
             ProgressValue = IsInstalling ? p.Percent : (p.StepNumber - 1 + p.Percent / 100.0) / p.StepCount * 100;
             StepText = $"Step {p.StepNumber} of {p.StepCount}: {p.Text}";
@@ -589,9 +591,10 @@ public partial class NewVmViewModel(
         {
             CreatedVmId = await ops.CreateAsync(request, _snap, ConfirmPolicyFixAsync, progress);
             ProgressValue = 100;
-            StepText = $"{request.Name} is ready.";
+            var gpuProblem = ops.GpuSetupProblem(CreatedVmId);
+            StepText = gpuProblem is null ? $"{request.Name} is ready." : $"{request.Name} is installed, but its GPU wasn't set up: {gpuProblem}";
             IsFinished = true;
-            shell.ReportCreate(new CreateStatus(request.Name, CreatePhase.Succeeded, "", 100, CreatedVmId));
+            shell.ReportCreate(new CreateStatus(request.Name, CreatePhase.Succeeded, gpuProblem is null ? "" : $"Its GPU wasn't set up: {gpuProblem}", 100, CreatedVmId));
         }
         catch (OperationFailedException ex)
         {

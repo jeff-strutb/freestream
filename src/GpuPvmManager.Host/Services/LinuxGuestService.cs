@@ -1,4 +1,5 @@
 using System.Text;
+using GpuPvmManager.Core.Deploy;
 using GpuPvmManager.Core.Drivers;
 using GpuPvmManager.Core.Models;
 using GpuPvmManager.Core.Operations;
@@ -10,7 +11,7 @@ using Renci.SshNet;
 
 namespace GpuPvmManager.Host.Services;
 
-public sealed record LinuxGpuStatus(bool Working, string Message, string Detail);
+public sealed record LinuxGpuStatus(bool Working, string Message, string Detail, bool VulkanReady = false);
 
 /// <summary>
 /// Linux guests over SSH (password from the native credential prompt; sudo uses the same password). Partitioned
@@ -28,13 +29,15 @@ public sealed class LinuxGuestService(
     DriverSyncService drivers,
     ILogger<LinuxGuestService> log)
 {
-    private const string Staging = "/tmp/gpupvm";
+    // On disk: /tmp can be held in memory, and the driver store is gigabytes.
+    private const string Staging = "/var/tmp/gpupvm";
 
     private sealed class Session(SshClient ssh, SftpClient sftp, string password) : IDisposable
     {
         public SshClient Ssh { get; } = ssh;
         public SftpClient Sftp { get; } = sftp;
         public string Password { get; } = password;
+        public HashSet<string> KnownDirs { get; } = [];
 
         public void Dispose()
         {
@@ -68,7 +71,7 @@ public sealed class LinuxGuestService(
     }
 
     /// <summary>Runs a command as root through sudo -S, passing the password on stdin (never on a command line).</summary>
-    private static async Task<string> SudoAsync(Session s, string command, CancellationToken ct)
+    private static async Task<string> SudoAsync(Session s, string command, CancellationToken ct, Action<string>? onLine = null)
     {
         var quoted = "'" + command.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
         using var cmd = s.Ssh.CreateCommand($"sudo -S -p '' bash -c {quoted}");
@@ -80,10 +83,33 @@ public sealed class LinuxGuestService(
             await stdin.WriteAsync(pw, ct).ConfigureAwait(false);
             Array.Clear(pw);
         }
-        await run.ConfigureAwait(false);
+        if (onLine is null) await run.ConfigureAwait(false);
+        else await FollowAsync(cmd.OutputStream, run, onLine, ct).ConfigureAwait(false);
         if (cmd.ExitStatus is not 0)
             throw new InvalidOperationException($"`sudo {Shorten(command)}` failed ({cmd.ExitStatus}): {Last(cmd.Error)}");
         return cmd.Result;
+    }
+
+    /// <summary>Passes each line of a running command's output along, until the command ends.</summary>
+    private static async Task FollowAsync(Stream output, Task run, Action<string> onLine, CancellationToken ct)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var reader = new StreamReader(output);
+        var follow = Task.Run(async () =>
+        {
+            while (await reader.ReadLineAsync(stop.Token).ConfigureAwait(false) is { } line)
+                if (line.Trim().Length > 0) onLine(line.Trim());
+        }, stop.Token);
+        try
+        {
+            await run.ConfigureAwait(false);
+        }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            try { await follow.ConfigureAwait(false); }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException) { }
+        }
     }
 
     private static string Shorten(string c) => c.Length <= 80 ? c : c[..77] + "...";
@@ -105,11 +131,12 @@ public sealed class LinuxGuestService(
 
     private static void EnsureRemoteDir(Session s, string dir)
     {
+        if (s.KnownDirs.Contains(dir)) return;
         var path = "";
         foreach (var part in dir.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             path += "/" + part;
-            if (!s.Sftp.Exists(path)) s.Sftp.CreateDirectory(path);
+            if (s.KnownDirs.Add(path) && !s.Sftp.Exists(path)) s.Sftp.CreateDirectory(path);
         }
     }
 
@@ -134,7 +161,7 @@ public sealed class LinuxGuestService(
     {
         var op = journal.Begin(OperationKinds.GuestDriver, $"Set up {gpu.FriendlyName} in {vm.Name} (Linux)", vm.Id, vm.Name,
             [("connect", "Connect over SSH"), ("packages", "Install build tools and Mesa"), ("dxgkrnl", "Build and load dxgkrnl"),
-             ("libraries", "Install the D3D12 libraries"), ("drivers", "Copy the host driver"), ("verify", "Check the GPU")]);
+             ("libraries", "Install the D3D12 libraries"), ("drivers", "Copy the host driver"), ("vulkan", "Build the Vulkan driver"), ("verify", "Check the GPU")]);
         void Report(string step, int pct, string text) => progress?.Report(new OperationProgress(op, step,
             op.Steps.FindIndex(x => x.Name == step) + 1, op.Steps.Count, pct, text));
         try
@@ -149,7 +176,7 @@ public sealed class LinuxGuestService(
             await journal.RunStepAsync(op, "packages", async () =>
             {
                 Report("packages", 10, $"Installing packages on {guest.PrettyName}");
-                await SudoAsync(s, LinuxGuestPlan.InstallBuildAndMesa(guest.Family), ct).ConfigureAwait(false);
+                await SudoAsync(s, LinuxGuestPlan.InstallBuildAndMesa(guest.Family), ct, line => Report("packages", 50, Shorten(line))).ConfigureAwait(false);
             }).ConfigureAwait(false);
 
             var branch = await journal.RunStepAsync(op, "dxgkrnl", async () =>
@@ -167,15 +194,25 @@ public sealed class LinuxGuestService(
                     Report("dxgkrnl", 5 + 40 * n / LinuxGuestPlan.DxgkrnlSourceFiles.Length, $"Fetching {Path.GetFileName(file)} from {b}");
                     var text = await downloads.GetStringAsync(LinuxGuestPlan.RawSourceUrl(b, file), ct: ct).ConfigureAwait(false);
                     var target = file.StartsWith("include/", StringComparison.Ordinal) ? $"{src}/{file}" : $"{src}/{Path.GetFileName(file)}";
-                    Upload(s, target, Encoding.UTF8.GetBytes(text));
+                    Upload(s, target, Encoding.UTF8.GetBytes(LinuxGuestPlan.PrepareSource(file, text)));
                 }
                 Upload(s, $"{src}/dkms.conf", Encoding.UTF8.GetBytes(LinuxGuestPlan.DkmsConf(version)));
                 Report("dxgkrnl", 60, "Building dxgkrnl (DKMS)");
                 var name = LinuxGuestPlan.DkmsName;
-                await SudoAsync(s,
-                    $"set -e; dkms remove {name}/{version} --all >/dev/null 2>&1 || true; rm -rf /usr/src/{name}-{version}; " +
-                    $"cp -r {src} /usr/src/{name}-{version}; dkms add {name}/{version}; dkms build {name}/{version}; dkms install --force {name}/{version}; " +
-                    $"echo {name} > /etc/modules-load.d/{name}.conf; modprobe {name}", ct).ConfigureAwait(false);
+                try
+                {
+                    await SudoAsync(s,
+                        $"set -e; dkms remove {name}/{version} --all >/dev/null 2>&1 || true; rm -rf /usr/src/{name}-{version}; " +
+                        $"cp -r {src} /usr/src/{name}-{version}; dkms add {name}/{version}; dkms build {name}/{version}; dkms install --force {name}/{version}; " +
+                        $"echo {name} > /etc/modules-load.d/{name}.conf; modprobe {name}", ct, line => Report("dxgkrnl", 70, Shorten(line))).ConfigureAwait(false);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    // The compiler's own errors, which is what explains a failed build.
+                    var errors = await SudoAsync(s, $"grep -E 'error:|Error [0-9]' /var/lib/dkms/{name}/{version}/build/make.log | head -20", ct).ConfigureAwait(false);
+                    log.LogError("dxgkrnl {Version} didn't build on {Kernel}: {Errors}", version, guest.KernelRelease, errors);
+                    throw new InvalidOperationException($"dxgkrnl {version} doesn't compile on kernel {guest.KernelRelease}.\n{errors}", ex);
+                }
                 return b;
             }).ConfigureAwait(false);
 
@@ -204,8 +241,21 @@ public sealed class LinuxGuestService(
             await journal.RunStepAsync(op, "drivers", () => SyncDriverStoreAsync(s, vm, gpu,
                 new SyncProgress<ScriptProgress>(p => Report("drivers", p.Percent, p.Text)), ct)).ConfigureAwait(false);
 
-            var status = await journal.RunStepAsync(op, "verify", () => VerifyPartitionedAsync(s, ct)).ConfigureAwait(false);
+            // OpenGL works without this, so a failed build is reported in the result rather than undoing the GPU.
+            var vulkanProblem = await journal.RunStepAsync(op, "vulkan", () =>
+                BuildVulkanAsync(s, guest, (pct, text) => Report("vulkan", pct, text), ct)).ConfigureAwait(false);
+
+            var status = await journal.RunStepAsync(op, "verify", async () =>
+            {
+                Report("verify", 10, "Making the GPU the default for programs");
+                await SudoAsync(s, LinuxGuestPlan.EnableD3d12, ct).ConfigureAwait(false);
+                Report("verify", 50, "Checking what Linux renders with");
+                return await VerifyPartitionedAsync(s, ct).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+            if (vulkanProblem is not null)
+                status = status with { Message = $"{status.Message} {vulkanProblem.Reason}", Detail = $"{status.Detail}\n{vulkanProblem.Detail}".Trim() };
             profiles.Update(vm.Id, p => p with { DxgkrnlBranch = branch, WslVersion = wslVersion });
+            await SudoAsync(s, LinuxAutoinstall.RemoveAddressReport, ct).ConfigureAwait(false);
             journal.Complete(op, OperationState.Succeeded);
             return status;
         }
@@ -214,6 +264,34 @@ public sealed class LinuxGuestService(
             log.LogError(ex, "Linux GPU setup failed for {Vm}", vm.Name);
             journal.Complete(op, ex is OperationCanceledException ? OperationState.Cancelled : OperationState.Failed, ex.Message);
             throw;
+        }
+    }
+
+    private sealed record VulkanProblem(string Reason, string Detail);
+
+    /// <summary>Builds the Vulkan driver in the guest. Null when it's there; otherwise why it isn't.</summary>
+    private async Task<VulkanProblem?> BuildVulkanAsync(Session s, LinuxGuestInfo guest, Action<int, string> report, CancellationToken ct)
+    {
+        if (LinuxGuestPlan.BuildVulkan(guest.Family) is not { } script)
+            return new VulkanProblem($"The app can't build the Vulkan driver on {guest.PrettyName} yet, only on Ubuntu and Debian.", "");
+
+        Upload(s, $"{Staging}/build-dzn.sh", Encoding.UTF8.GetBytes(script));
+        var percent = 0;
+        try
+        {
+            await SudoAsync(s, $"bash {Staging}/build-dzn.sh", ct, line =>
+            {
+                var step = LinuxGuestPlan.DznBuildStep(line);
+                if (step is not null) percent = step.Value.Percent;
+                report(percent, step?.Text ?? Shorten(line));
+            }).ConfigureAwait(false);
+            return null;
+        }
+        catch (InvalidOperationException ex)
+        {
+            var tail = await SudoAsync(s, $"tail -15 {LinuxGuestPlan.DznBuildLog}", ct).ConfigureAwait(false);
+            log.LogError(ex, "The Vulkan driver didn't build on {Guest}: {Log}", guest.PrettyName, tail);
+            return new VulkanProblem($"The Vulkan driver didn't build. The log is {LinuxGuestPlan.DznBuildLog} in the guest.", tail.Trim());
         }
     }
 
@@ -239,7 +317,7 @@ public sealed class LinuxGuestService(
 
     private async Task<DriverManifest> SyncDriverStoreAsync(Session s, VmInfo vm, PartitionableGpu gpu, IProgress<ScriptProgress> progress, CancellationToken ct)
     {
-        var files = await drivers.EnumerateAsync(gpu, ct: ct).ConfigureAwait(false);
+        var files = await drivers.EnumerateAsync(gpu, new SyncProgress<ScriptProgress>(p => progress.Report(new ScriptProgress(2, p.Text))), ct).ConfigureAwait(false);
         var previous = manifests.ReadMirror(vm.Id);
         var manifest = DriverSyncService.BuildManifest(gpu, files, "ssh") with { LooseFiles = [] };
         var n = 0;
@@ -252,9 +330,9 @@ public sealed class LinuxGuestService(
             foreach (var f in hostFiles)
             {
                 i++;
-                if (i % 20 == 0) progress.Report(new ScriptProgress(5 + 80 * n / Math.Max(1, files.RepoFolders.Length), $"Copying {repo.Name}: {i} of {hostFiles.Count}"));
+                if (i % 20 == 1) progress.Report(new ScriptProgress(5 + 80 * (n - 1) / files.RepoFolders.Length + 80 * i / hostFiles.Count / files.RepoFolders.Length, $"Copying {repo.Name}: {i} of {hostFiles.Count}"));
                 var rel = Path.GetRelativePath(repo.HostPath, f).Replace('\\', '/');
-                UploadFile(s, $"{Staging}/drivers/{repo.Name}/{rel}", f);
+                UploadFile(s, f, $"{Staging}/drivers/{repo.Name}/{rel}");
             }
         }
         var diff = ManifestDiff.Compute(previous, manifest.RepoFolders, []);
@@ -276,10 +354,22 @@ public sealed class LinuxGuestService(
         var out1 = await RunAsync(s,
             "if [ -e /dev/dxg ]; then echo DXG=yes; else echo DXG=no; fi; lsmod | grep -c '^dxgkrnl' || true; ls /usr/lib/wsl/lib 2>/dev/null | tr '\\n' ' '",
             ct).ConfigureAwait(false);
-        var ok = out1.Contains("DXG=yes", StringComparison.Ordinal);
-        return ok
-            ? new LinuxGpuStatus(true, "GPU working: /dev/dxg is present and dxgkrnl is loaded.", out1.Trim())
-            : new LinuxGpuStatus(false, "/dev/dxg isn't present. Restart the virtual machine; if it's still missing, dxgkrnl didn't load.", out1.Trim());
+        if (!out1.Contains("DXG=yes", StringComparison.Ordinal))
+            return new LinuxGpuStatus(false, "/dev/dxg isn't present. Restart the virtual machine; if it's still missing, dxgkrnl didn't load.", out1.Trim());
+
+        // The device existing doesn't mean anything renders on it.
+        var renderer = (await RunAsync(s, LinuxGuestPlan.RendererProbe, ct).ConfigureAwait(false)).Trim();
+        var vulkanProbe = (await RunAsync(s, LinuxGuestPlan.VulkanProbe, ct).ConfigureAwait(false)).Trim();
+        var vulkan = LinuxGuestPlan.VulkanOnGpu(vulkanProbe);
+        return LinuxGuestPlan.RendersOnGpu(renderer) switch
+        {
+            true when vulkan is not null => new LinuxGpuStatus(true,
+                $"The GPU is rendering in Linux with OpenGL and {vulkan}. Vulkan uses Mesa's experimental Dozen driver, which has no tessellation.",
+                $"{renderer}\n{vulkanProbe}".Trim(), VulkanReady: true),
+            true => new LinuxGpuStatus(true, "The GPU is rendering in Linux with OpenGL. Vulkan isn't working.", renderer),
+            false => new LinuxGpuStatus(false, "The GPU device is there, but Linux is still rendering on the CPU.", renderer),
+            _ => new LinuxGpuStatus(false, "The GPU device is there, but the app couldn't confirm that anything renders on it.", out1.Trim()),
+        };
     }
 
     /// <summary>Checks a Linux guest's GPU over SSH: dxgkrnl for a partitioned GPU, the kernel driver for a dedicated one.</summary>

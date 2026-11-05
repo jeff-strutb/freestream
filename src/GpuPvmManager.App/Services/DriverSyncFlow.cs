@@ -58,6 +58,7 @@ public sealed class DriverSyncFlow(VmOperations ops, VmService vms, CredentialSt
         if (await GetLinuxAddressAsync(vm) is not { } at) return SyncOutcome.Declined;
         var credential = GetCredential(vm);
         if (credential is null) return SyncOutcome.Declined;
+        progress?.Report(new OperationProgress(null, "connect", 1, 1, 0, $"Connecting to {at.Address} over SSH"));
         await linux.SyncDriversAsync(vm with { State = VmState.Running }, gpu, at.Address, at.Port, credential, progress);
         if (await dialogs.ConfirmAsync($"Restart {vm.Name} now to finish?",
                 "The new driver files are in /usr/lib/wsl/drivers. Programs pick them up after the guest restarts.",

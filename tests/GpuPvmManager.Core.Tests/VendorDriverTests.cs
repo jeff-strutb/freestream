@@ -11,6 +11,89 @@ public class VendorDriverTests
     private static string Fixture(string name) => File.ReadAllText(TestData.FixturePath(name));
 
     [Fact]
+    public void Dxgkrnl_gets_its_vmbus_guids_outside_microsofts_kernel()
+    {
+        var patched = Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/dxgkrnl.h", "#include <linux/pci.h>\n#include <linux/hyperv.h>\n#include \"misc.h\"\n");
+        Assert.Contains("#include <linux/hyperv.h>\n#ifndef HV_GPUP_DXGK_GLOBAL_GUID\n", patched);
+        Assert.Contains("0xdde9cbc0", patched);
+        Assert.Contains("0x6e382d18", patched);
+        Assert.EndsWith("#include \"misc.h\"\n", patched);
+        Assert.DoesNotContain("\r", patched);
+    }
+
+    [Fact]
+    public void Other_dxgkrnl_files_stay_as_they_are() =>
+        Assert.Equal("int x;\n", Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/misc.c", "int x;\n"));
+
+    [Fact]
+    public void A_changed_dxgkrnl_header_is_reported() =>
+        Assert.Throws<InvalidOperationException>(() => Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/dxgkrnl.h", "nothing here"));
+
+    [Theory]
+    [InlineData("OpenGL core profile renderer: llvmpipe (LLVM 21.1.8, 256 bits)", false)]
+    [InlineData("OpenGL core profile renderer: D3D12 (AMD Radeon RX 7900 XTX)", true)]
+    [InlineData("", null)]
+    [InlineData("  \n", null)]
+    public void Software_rendering_doesnt_count_as_a_working_gpu(string probe, bool? onGpu) =>
+        Assert.Equal(onGpu, Core.Drivers.LinuxGuestPlan.RendersOnGpu(probe));
+
+    [Fact]
+    public void D3d12_never_reaches_the_session_environment()
+    {
+        var c = Core.Drivers.LinuxGuestPlan.EnableD3d12;
+        Assert.DoesNotContain("> /etc/environment.d", c);
+        Assert.DoesNotContain("> /etc/profile.d", c);
+        Assert.Contains("rm -f /etc/environment.d/90-gpupvm-d3d12.conf", c);
+        Assert.Contains("/usr/local/bin/gpu-run", c);
+        Assert.Contains("[ -n \"$PS1\" ] && export GALLIUM_DRIVER=d3d12", c);
+        Assert.StartsWith("GALLIUM_DRIVER=d3d12 ", Core.Drivers.LinuxGuestPlan.RendererProbe);
+    }
+
+    [Fact]
+    public void Vulkan_is_only_pointed_at_a_driver_that_exists_and_never_reaches_the_session()
+    {
+        var c = Core.Drivers.LinuxGuestPlan.EnableD3d12;
+        var icd = Core.Drivers.LinuxGuestPlan.DznIcd;
+        Assert.Contains($"[ -n \"$PS1\" ] && [ -f {icd} ] && export VK_DRIVER_FILES={icd}", c);
+        Assert.Contains($"[ -f {icd} ] && export VK_DRIVER_FILES={icd}\\nexec", c);
+    }
+
+    [Theory]
+    [InlineData("=== dependencies", 5)]
+    [InlineData("[274/548] Compiling C object nir.c.o", 67)]
+    [InlineData("=== install", 96)]
+    public void Vulkan_build_output_becomes_progress(string line, int percent) =>
+        Assert.Equal(percent, Core.Drivers.LinuxGuestPlan.DznBuildStep(line)?.Percent);
+
+    [Theory]
+    [InlineData("[0/1] Installing files.")]
+    [InlineData("Get:1 http://archive.ubuntu.com mesa")]
+    public void Other_output_doesnt_move_vulkan_progress(string line) =>
+        Assert.Null(Core.Drivers.LinuxGuestPlan.DznBuildStep(line));
+
+    [Theory]
+    [InlineData("apiVersion = 1.2.335\ndeviceName = Microsoft Direct3D12 (AMD Radeon RX 7900 XTX)\ndriverName = Dozen", "Vulkan 1.2")]
+    [InlineData("apiVersion = 1.4.0\ndeviceName = llvmpipe (LLVM 21)\ndriverName = llvmpipe", null)]
+    [InlineData("", null)]
+    public void Vulkan_only_counts_on_a_gpu(string probe, string? expected) =>
+        Assert.Equal(expected, Core.Drivers.LinuxGuestPlan.VulkanOnGpu(probe));
+
+    [Fact]
+    public void Vulkan_is_built_only_where_it_has_been_written_for()
+    {
+        Assert.Contains("microsoft-experimental", Core.Drivers.LinuxGuestPlan.BuildVulkan(Core.Drivers.LinuxFamily.Debian));
+        Assert.Null(Core.Drivers.LinuxGuestPlan.BuildVulkan(Core.Drivers.LinuxFamily.Fedora));
+    }
+
+    [Fact]
+    public void Dkms_passes_its_include_path_the_way_current_kernels_read_it()
+    {
+        var conf = Core.Drivers.LinuxGuestPlan.DkmsConf("6.18");
+        Assert.Contains("KCFLAGS='-I", conf);
+        Assert.DoesNotContain("EXTRA_CFLAGS", conf);
+    }
+
+    [Fact]
     public void Amd_page_yields_the_newest_full_whql_package()
     {
         var r = AmdDriverPage.ParseLatest(Fixture("amd-7900xtx-download-links.html"), "page")!;

@@ -30,7 +30,7 @@
                     <controls:InfoCard Symbol="Box24" Tone="Accent" Title="The dxgkrnl driver"
                                        Detail="Built from Microsoft's kernel source for this guest's kernel, and loaded at every start." />
                     <controls:InfoCard Symbol="Apps24" Tone="Success" Title="Direct3D 12 for Linux"
-                                       Detail="Microsoft's D3D12 libraries from the latest WSL release, plus Mesa from the distribution." />
+                                       Detail="Microsoft's D3D12 libraries from the latest WSL release, plus Mesa, with a Vulkan driver built from Mesa's source." />
                 </controls:CardRow>
                 <controls:CardRow>
                     <controls:InfoCard Symbol="Board24" Tone="Attention" Title="The host's GPU driver"
@@ -50,6 +50,7 @@
                            Visibility="{Binding Connected, Converter={StaticResource InverseBoolToVisibility}}" />
                 <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20" Margin="0,12,0,0"
                                  Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding ProgressText}" Style="{StaticResource WalkCaption}" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0"
                             Visibility="{Binding Connected, Converter={StaticResource BoolToVisibility}}">
                     <ui:SymbolIcon Symbol="CheckmarkCircle24" FontSize="20" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Margin="0,0,8,0" />

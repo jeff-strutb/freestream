@@ -151,7 +151,24 @@ New VM has a Secure Boot switch, off by default for Windows and Linux. This repl
 Add ISO... checks each ISO: installs silently, manual install (with the reason), or refused if it has no UEFI boot files.
 The switch is disabled for an ISO with an unsigned loader, so it stays off.
 
+An automatic Linux install now continues into GPU setup with the account it made, so nothing is left to do by hand. The
+guest reports its address over COM1 from a boot service the app installs and then removes (Hyper-V can't: Data Exchange
+is off). A setup failure doesn't undo the VM: it says why, and Fix on the VM's page runs the same setup.
+
 Open, needs a host:
+GPU-P in Ubuntu 26.04 works on a 7900 XTX through dxgkrnl 6.18, WSL's libraries and AMD's amdxc64.so: Mesa reports
+`D3D12 (AMD Radeon RX 7900 XTX)` and `Accelerated: yes` in a desktop session, on X and Wayland. It has to be told to,
+because a guest's only DRM device is Hyper-V's display. Setting GALLIUM_DRIVER session-wide breaks the login screen:
+gnome-shell can't lock a front buffer on that display. Setup sets it in interactive shells and installs `gpu-run`.
+
+- [ ] Programs started from the desktop still render on the CPU unless started with `gpu-run`.
+- [ ] Vulkan is limited. Setup builds Mesa's Dozen driver (dzn) from the distribution's source into /opt/mesa-dzn, because
+  Ubuntu doesn't ship it. On a 7900 XTX it offers Vulkan 1.2, not conformant, with no tessellation, transform feedback or
+  robustness2. vkcube runs on Wayland and vkmark's clear scene on X and Wayland; vkmark's other scenes haven't run. Like
+  D3D12 it's reached through interactive shells and `gpu-run`. Full Vulkan needs a dedicated GPU.
+- [ ] Vulkan setup through the app. The build was run by hand; the app's script hasn't run yet.
+- [ ] Vulkan on Debian, and on Fedora, Arch and openSUSE, where the app doesn't build it yet and says so.
+- [ ] Address report over COM1, and the whole GPU step in the install flow.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy.
 - [ ] Ubuntu Desktop ISO with CIDATA and `autoinstall`. The docs say Desktop supports autoinstall; it's untested here.
 - [ ] Ubuntu's journal stream over COM1 with Secure Boot on. If nothing arrives, the app falls back to the disk figure.
