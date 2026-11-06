@@ -26,6 +26,25 @@ public class VendorDriverTests
         Assert.Equal("int x;\n", Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/misc.c", "int x;\n"));
 
     [Fact]
+    public void Dxgkrnl_6_6_builds_on_kernels_after_it()
+    {
+        var module = Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/dxgmodule.c", "\t\teventfd_signal(event->cpu_event, 1);\n");
+        Assert.Contains("#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)\n\t\teventfd_signal(event->cpu_event);\n#else", module);
+        Assert.StartsWith("#include <linux/vmalloc.h>\n#include <a.h>", Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/hmgr.c", "#include <a.h>\n"));
+        var vmbus = Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/dxgvmbus.c", "\tmmap_read_lock(current->mm);\n\tvma = find_vma(x);\n\tmmap_read_unlock(current->mm);\n\n\tif (ret) {\n\t\tdxg_unmap_iospace(y);\n");
+        Assert.DoesNotContain("mmap_read", vmbus);
+        Assert.Contains("mmap_write_lock", vmbus);
+        Assert.Contains("mmap_write_unlock", vmbus);
+    }
+
+    [Fact]
+    public void Dxgkrnl_from_a_current_branch_is_left_as_it_is()
+    {
+        Assert.Equal("#include <linux/vmalloc.h>\n", Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/hmgr.c", "#include <linux/vmalloc.h>\n"));
+        Assert.Equal("\t\teventfd_signal(event->cpu_event);\n", Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/dxgmodule.c", "\t\teventfd_signal(event->cpu_event);\n"));
+    }
+
+    [Fact]
     public void A_changed_dxgkrnl_header_is_reported() =>
         Assert.Throws<InvalidOperationException>(() => Core.Drivers.LinuxGuestPlan.PrepareSource("drivers/hv/dxgkrnl/dxgkrnl.h", "nothing here"));
 
@@ -83,16 +102,23 @@ public class VendorDriverTests
     {
         var script = Core.Drivers.LinuxGuestPlan.BuildDesktop(Core.Drivers.LinuxFamily.Debian)!;
         Assert.DoesNotContain("\r", script);
-        Assert.Contains("patch -p1 --dry-run < /var/tmp/gpupvm/mesa-desktop.patch", script);
+        Assert.Contains("P=/var/tmp/gpupvm/mesa-$V-d3d12-kms.patch", script);
+        Assert.Contains("patch -p1 --dry-run < \"$P\"", script);
         Assert.Contains("-Dgallium-drivers=d3d12,softpipe", script);
         Assert.Contains("libwayland-egl-backend-dev", script);
         Assert.Contains("[ -e /dev/dxg ] && [ -f /opt/mesa-gpupvm/lib/x86_64-linux-gnu/libgbm.so.1 ]", script);
         Assert.Contains("Before=display-manager.service", script);
+        Assert.Contains("echo 'blacklist hyperv_fb' > /etc/modprobe.d/gpupvm-hyperv.conf", script);
         Assert.DoesNotContain("build-dep", script);
         Assert.Null(Core.Drivers.LinuxGuestPlan.BuildDesktop(Core.Drivers.LinuxFamily.Unknown));
-        var patch = System.Text.Encoding.UTF8.GetString(Core.Drivers.LinuxGuestPlan.MesaDesktopPatch());
-        Assert.StartsWith("--- a/src/gallium/auxiliary/target-helpers/sw_helper.h", patch);
-        Assert.DoesNotContain("\r", patch);
+        Assert.Equal(2, Core.Drivers.LinuxGuestPlan.MesaDesktopPatches.Length);
+        foreach (var file in Core.Drivers.LinuxGuestPlan.MesaDesktopPatches)
+        {
+            var patch = System.Text.Encoding.UTF8.GetString(Core.Drivers.LinuxGuestPlan.MesaDesktopPatch(file));
+            Assert.StartsWith("--- a/src/gallium/auxiliary/target-helpers/sw_helper.h", patch);
+            Assert.Contains("d3d12_copy_to_display_target", patch);
+            Assert.DoesNotContain("\r", patch);
+        }
     }
 
     [Theory]

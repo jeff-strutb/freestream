@@ -308,7 +308,7 @@ public class LinuxDeployTests
         Assert.Contains("/target/usr/local/sbin/gpupvm-ip", install);
         Assert.DoesNotContain("'", install);
         Assert.Contains(install, Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.Subiquity, "U"), Account, Fixture("grub-ubuntu-26.04.cfg")), "user-data"));
-        Assert.Contains("d-i preseed/late_command string " + install + "\n", Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "D"), Account, Fixture("grub-debian-13.cfg")), "preseed.img"));
+        Assert.Contains("d-i preseed/late_command string " + LinuxAutoinstall.InstallAddressReport("/target", "chroot /target base64 -d") + "\n", Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "D"), Account, Fixture("grub-debian-13.cfg")), "preseed.img"));
     }
 
     private static readonly StaticIp Ip = new("192.168.1.50", 24, "192.168.1.1", ["1.1.1.1", "8.8.8.8"]);
@@ -366,6 +366,15 @@ public class LinuxDeployTests
         Assert.Contains("addresses: [192.168.1.50/24]", user);
         Assert.Contains("- to: default\n            via: 192.168.1.1\n", user);
         Assert.Contains("addresses: [1.1.1.1, 8.8.8.8]", user);
+    }
+
+    [Fact]
+    public void Debian_installs_a_desktop_on_a_kernel_whose_headers_still_exist()
+    {
+        var preseed = Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "D"), Account, Fixture("grub-debian-13.cfg")), "preseed.img");
+        Assert.Contains("\ntasksel tasksel/first multiselect standard, ssh-server, desktop, gnome-desktop\n", preseed);
+        Assert.Contains("d-i pkgsel/upgrade select full-upgrade\n", preseed);
+        Assert.Contains("d-i apt-setup/use_mirror boolean true\n", preseed);
     }
 
     [Fact]

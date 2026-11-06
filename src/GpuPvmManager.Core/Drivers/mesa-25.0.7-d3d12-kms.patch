@@ -1,0 +1,171 @@
+--- a/src/gallium/auxiliary/target-helpers/sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/sw_helper.h
+@@ -87,6 +87,13 @@
+    };
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(drivers); i++) {
++#if defined(GALLIUM_D3D12)
++      /* An empty name means llvmpipe, so with nothing asked for it would always
++       * win. Let the GPU go first; the entries below are the fallback.
++       */
++      if (i == 0 && !drivers[0][0] && !sw_vk && !only_sw)
++         continue;
++#endif
+       struct pipe_screen *screen = sw_screen_create_named(winsys, config, drivers[i]);
+       if (screen)
+          return screen;
+--- a/src/gallium/include/frontend/sw_winsys.h
++++ b/src/gallium/include/frontend/sw_winsys.h
+@@ -95,6 +95,11 @@
+                             unsigned *stride );
+ 
+    /**
++    * Display targets are dumb buffers on a KMS device, which a compositor can scan out.
++    */
++   bool kms;
++
++   /**
+     * Used to implement texture_from_handle.
+     */
+    struct sw_displaytarget *
+--- a/src/gallium/winsys/sw/kms-dri/kms_dri_sw_winsys.c
++++ b/src/gallium/winsys/sw/kms-dri/kms_dri_sw_winsys.c
+@@ -519,6 +519,7 @@
+    list_inithead(&ws->bo_list);
+ 
+    ws->base.destroy = kms_destroy_sw_winsys;
++   ws->base.kms = true;
+ 
+    ws->base.get_fd = kms_sw_winsys_get_fd;
+ 
+--- a/src/gallium/drivers/d3d12/d3d12_resource.cpp
++++ b/src/gallium/drivers/d3d12/d3d12_resource.cpp
+@@ -302,7 +302,14 @@
+       }
+    }
+ 
+-   if (templ->bind & (PIPE_BIND_SCANOUT | PIPE_BIND_LINEAR))
++   /* On a KMS winsys a compositor's buffer is a normal texture paired with a dumb
++    * buffer: the GPU renders the texture, and each frame is copied to the dumb
++    * buffer, which is what gets scanned out. See d3d12_copy_to_display_target.
++    */
++   const bool kms_buffer = screen->winsys && screen->winsys->kms &&
++                           (templ->bind & (PIPE_BIND_SCANOUT | PIPE_BIND_SHARED));
++
++   if ((templ->bind & (PIPE_BIND_SCANOUT | PIPE_BIND_LINEAR)) && !kms_buffer)
+       desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+ 
+    HRESULT hres = E_FAIL;
+@@ -392,7 +399,7 @@
+    if (FAILED(hres))
+       return false;
+ 
+-   if (screen->winsys && (templ->bind & PIPE_BIND_DISPLAY_TARGET)) {
++   if (screen->winsys && ((templ->bind & PIPE_BIND_DISPLAY_TARGET) || kms_buffer)) {
+       struct sw_winsys *winsys = screen->winsys;
+       if (winsys->is_displaytarget_format_supported(winsys, res->base.b.bind, res->base.b.format)) {
+          res->dt = winsys->displaytarget_create(screen->winsys,
+@@ -809,6 +816,11 @@
+ {
+    struct d3d12_resource *res = d3d12_resource(pres);
+    struct d3d12_screen *screen = d3d12_screen(pscreen);
++
++   /* What a KMS compositor scans out is the dumb buffer, not the texture. */
++   if (screen->winsys && screen->winsys->kms && res->dt &&
++       (handle->type == WINSYS_HANDLE_TYPE_KMS || handle->type == WINSYS_HANDLE_TYPE_FD))
++      return screen->winsys->displaytarget_get_handle(screen->winsys, res->dt, handle);
+ 
+    switch (handle->type) {
+    case WINSYS_HANDLE_TYPE_D3D12_RES:
+--- a/src/gallium/drivers/d3d12/d3d12_screen.cpp
++++ b/src/gallium/drivers/d3d12/d3d12_screen.cpp
+@@ -47,6 +47,9 @@
+ 
+ #include "nir.h"
+ #include "frontend/sw_winsys.h"
++#ifndef _WIN32
++#include "drm-uapi/drm.h"
++#endif
+ 
+ #include "nir_to_dxil.h"
+ #include "git_sha1.h"
+@@ -278,6 +281,14 @@
+       return;
+ 
+    u_init_pipe_screen_caps(&screen->base, caps->accelerated);
++
++#ifndef _WIN32
++   /* GBM hands out plain dumb buffers with nothing to render into unless the
++    * driver can export. On a KMS winsys it can: see d3d12_resource_get_handle.
++    */
++   if (screen->winsys && screen->winsys->kms)
++      caps->dmabuf = DRM_PRIME_CAP_EXPORT;
++#endif
+ 
+    caps->npot_textures = true;
+ 
+@@ -717,6 +728,29 @@
+       util_dl_close(screen->d3d12_mod);
+    glsl_type_singleton_decref();
+    FREE(screen);
++}
++
++void
++d3d12_copy_to_display_target(struct pipe_context *pctx, struct pipe_resource *pres)
++{
++   struct d3d12_screen *screen = d3d12_screen(pctx->screen);
++   struct sw_winsys *winsys = screen->winsys;
++   struct d3d12_resource *res = d3d12_resource(pres);
++
++   void *map = winsys->displaytarget_map(winsys, res->dt, 0);
++   if (!map)
++      return;
++
++   pipe_transfer *transfer = nullptr;
++   void *res_map = pipe_texture_map(pctx, pres, 0, 0, PIPE_MAP_READ, 0, 0,
++                                    pres->width0, pres->height0, &transfer);
++   if (res_map) {
++      util_copy_rect((uint8_t*)map, pres->format, res->dt_stride, 0, 0,
++                     transfer->box.width, transfer->box.height,
++                     (const uint8_t*)res_map, transfer->stride, 0, 0);
++      pipe_texture_unmap(pctx, transfer);
++   }
++   winsys->displaytarget_unmap(winsys, res->dt);
+ }
+ 
+ static void
+--- a/src/gallium/drivers/d3d12/d3d12_screen.h
++++ b/src/gallium/drivers/d3d12/d3d12_screen.h
+@@ -189,6 +189,10 @@
+    return (struct d3d12_dxcore_screen *)screen;
+ }
+ 
++/* Copies a finished frame to the dumb buffer a KMS compositor scans out. */
++void
++d3d12_copy_to_display_target(struct pipe_context *pctx, struct pipe_resource *pres);
++
+ bool
+ d3d12_init_screen_base(struct d3d12_screen *screen, struct sw_winsys *winsys, LUID *adapter_luid);
+ 
+--- a/src/gallium/drivers/d3d12/d3d12_context_common.cpp
++++ b/src/gallium/drivers/d3d12/d3d12_context_common.cpp
+@@ -40,6 +40,7 @@
+ #include "d3d12_video_proc.h"
+ #include "d3d12_video_buffer.h"
+ #endif
++#include "frontend/sw_winsys.h"
+ #include "indices/u_primconvert.h"
+ #include "util/u_atomic.h"
+ #include "util/u_blitter.h"
+@@ -179,6 +180,11 @@
+ {
+    struct d3d12_context *ctx = d3d12_context(pctx);
+    struct d3d12_resource *res = d3d12_resource(pres);
++   struct d3d12_screen *screen = d3d12_screen(pctx->screen);
++
++   /* The frontend calls this on the back buffer before every swap. */
++   if (screen->winsys && screen->winsys->kms && res->dt)
++      d3d12_copy_to_display_target(pctx, pres);
+ 
+    d3d12_transition_resource_state(ctx, res,
+                                    D3D12_RESOURCE_STATE_COMMON,

@@ -105,21 +105,41 @@ public static class LinuxGuestPlan
 
         """;
 
-    /// <summary>Makes a file from Microsoft's tree build outside it. Only dxgkrnl.h changes.</summary>
+    /// <summary>
+    /// Makes a file from Microsoft's tree build outside it and on a kernel newer than its branch: 6.6.y on Debian 13's
+    /// 6.12, where these are the only kernel changes that reach it. Microsoft made the same ones in its 6.18.y branch,
+    /// which these leave as they are. Everything else 6.18.y changed is new features.
+    /// </summary>
     public static string PrepareSource(string file, string text)
     {
-        if (!file.EndsWith("/dxgkrnl.h", StringComparison.Ordinal)) return text;
         var unix = text.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var name = file[(file.LastIndexOf('/') + 1)..];
+        if (name is "dxgadapter.c" or "dxgvmbus.c" or "hmgr.c" or "ioctl.c" && !unix.Contains("<linux/vmalloc.h>", StringComparison.Ordinal))
+        {
+            // Other headers no longer bring it in, and an undeclared vmalloc is an error on current kernels.
+            var first = unix.IndexOf("#include", StringComparison.Ordinal);
+            if (first >= 0) unix = unix.Insert(first, "#include <linux/vmalloc.h>\n");
+        }
+        if (name == "dxgmodule.c")
+            // One argument since Linux 6.8.
+            unix = unix.Replace("\t\teventfd_signal(event->cpu_event, 1);\n",
+                "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)\n\t\teventfd_signal(event->cpu_event);\n#else\n\t\teventfd_signal(event->cpu_event, 1);\n#endif\n",
+                StringComparison.Ordinal);
+        if (name == "dxgvmbus.c")
+            // io_remap_pfn_range changes the mapping's flags, which needs the lock held for writing.
+            unix = unix.Replace("\tmmap_read_lock(current->mm);\n\tvma = find_vma(", "\tmmap_write_lock(current->mm);\n\tvma = find_vma(", StringComparison.Ordinal)
+                .Replace("\tmmap_read_unlock(current->mm);\n\n\tif (ret) {\n\t\tdxg_unmap_iospace", "\tmmap_write_unlock(current->mm);\n\n\tif (ret) {\n\t\tdxg_unmap_iospace", StringComparison.Ordinal);
+        if (name != "dxgkrnl.h") return unix == text.Replace("\r\n", "\n", StringComparison.Ordinal) ? text : unix;
         if (!unix.Contains(HyperVInclude, StringComparison.Ordinal))
             throw new InvalidOperationException("dxgkrnl.h has changed: it no longer includes linux/hyperv.h.");
         return unix.Replace(HyperVInclude, HyperVInclude + VmbusGuids.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// A guest's only DRM device is Hyper-V's display, with no render node, so Mesa falls back to software unless it's
-    /// told to use D3D12. That must never reach a compositor: with it, gnome-shell can't lock a front buffer on
-    /// Hyper-V's display and the login screen stays black. So nothing here touches the session's environment. It's
-    /// set for interactive shells only, which a compositor never starts from, and `gpu-run` starts anything else.
+    /// With stock Mesa, GALLIUM_DRIVER must never reach a compositor: gnome-shell can't lock a front buffer on Hyper-V's
+    /// display and the login screen stays black, and it has no fallback if D3D12 fails. The patched Mesa needs no variable
+    /// at all. So nothing here touches the session's environment. It's set for interactive shells only, for where the
+    /// patched Mesa isn't in use, which a compositor never starts from, and `gpu-run` starts anything else.
     /// Vulkan follows the same rule, and only where the driver exists: pointing the loader at a missing file leaves a
     /// program with no Vulkan at all. Also removes what an earlier version wrote to the session environment.
     /// </summary>
@@ -209,17 +229,19 @@ public static class LinuxGuestPlan
     public const string MesaDesktopLib = MesaDesktopDir + "/lib/x86_64-linux-gnu";
     public const string MesaDesktopConf = "/etc/ld.so.conf.d/00-gpupvm-mesa.conf";
     public const string DesktopBuildLog = "/var/log/gpupvm-desktop.log";
-    public const string DesktopPatchFile = "mesa-desktop.patch";
 
     /// <summary>
     /// The patch that lets a compositor, and so the login screen and the whole desktop, render on D3D12. Stock Mesa can't:
     /// D3D12 reports no dmabuf export, so GBM gives a compositor dumb buffers with nothing to render into. The patch
     /// renders a normal texture and copies each finished frame to a dumb buffer, and tries the GPU before llvmpipe.
+    /// One per Mesa version a supported distribution ships: Ubuntu 26.04's and Debian 13's.
     /// </summary>
-    public static byte[] MesaDesktopPatch()
+    public static readonly string[] MesaDesktopPatches = ["mesa-26.0.8-d3d12-kms.patch", "mesa-25.0.7-d3d12-kms.patch"];
+
+    public static byte[] MesaDesktopPatch(string file)
     {
-        using var s = typeof(LinuxGuestPlan).Assembly.GetManifestResourceStream("GpuPvmManager.Core.MesaDesktop.patch")
-                      ?? throw new InvalidOperationException("The Mesa patch isn't in this build.");
+        using var s = typeof(LinuxGuestPlan).Assembly.GetManifestResourceStream($"GpuPvmManager.Core.{file}")
+                      ?? throw new InvalidOperationException($"{file} isn't in this build.");
         using var m = new MemoryStream();
         s.CopyTo(m);
         return m.ToArray();
@@ -229,8 +251,8 @@ public static class LinuxGuestPlan
     /// Builds the patched Mesa from the distribution's own source into its own folder, where a later ld.so.conf entry makes
     /// everything use it. The distribution's packages stay untouched. A boot service selects it only when /dev/dxg exists:
     /// without a GPU it could only fall back to softpipe, so a VM whose GPU was removed goes back to the stock Mesa and its
-    /// login screen keeps working. Proven by hand on Ubuntu 26.04.1 with Mesa 26.0.8; the patch is specific to that version,
-    /// so another Mesa fails at the patch step and setup says so. Reads /var/tmp/gpupvm/mesa-desktop.patch.
+    /// login screen keeps working. Proven through New VM on Ubuntu 26.04.1 with Mesa 26.0.8; Debian 13's Mesa 25.0.7 has a
+    /// port that hasn't run. A Mesa with no patch stops here and setup says so. Reads its patch from /var/tmp/gpupvm.
     /// </summary>
     public static string? BuildDesktop(LinuxFamily f) => f == LinuxFamily.Debian ? DesktopBuildScript.Replace("\r\n", "\n", StringComparison.Ordinal) : null;
 
@@ -268,8 +290,11 @@ public static class LinuxGuestPlan
           rm -rf "$WORK"; mkdir -p "$WORK"; cd "$WORK"
           $APT source -qq mesa
           cd mesa-*/
-          patch -p1 --dry-run < /var/tmp/gpupvm/{{DesktopPatchFile}}
-          patch -p1 < /var/tmp/gpupvm/{{DesktopPatchFile}}
+          V=${PWD##*/mesa-}
+          P=/var/tmp/gpupvm/mesa-$V-d3d12-kms.patch
+          if [ ! -f "$P" ]; then echo "The app has no desktop patch for Mesa $V."; exit 1; fi
+          patch -p1 --dry-run < "$P"
+          patch -p1 < "$P"
 
           echo '=== configure'
           meson setup build --prefix={{MesaDesktopDir}} --libdir=lib/x86_64-linux-gnu --buildtype=release \
@@ -287,6 +312,12 @@ public static class LinuxGuestPlan
         }
 
         if [ ! -f {{MesaDesktopLib}}/libgbm.so.1 ]; then build; fi
+
+        # A kernel with both Hyper-V display drivers may bind the framebuffer one, which leaves GNOME no DRM device.
+        if modinfo hyperv_fb >/dev/null 2>&1 && modinfo hyperv_drm >/dev/null 2>&1; then
+          echo 'blacklist hyperv_fb' > /etc/modprobe.d/gpupvm-hyperv.conf
+          update-initramfs -u
+        fi
 
         cat > /usr/local/sbin/gpupvm-mesa-select <<'EOF'
         #!/bin/sh

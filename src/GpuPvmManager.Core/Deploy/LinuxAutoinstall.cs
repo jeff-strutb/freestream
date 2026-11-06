@@ -105,18 +105,21 @@ public static partial class LinuxAutoinstall
     /// A shell command that installs the address report under <paramref name="root"/> (/target from an installer, empty
     /// in a chroot). Base64 and a plain symlink, so it survives every installer's quoting and needs no running systemd.
     /// </summary>
-    public static string InstallAddressReport(string root)
+    public static string InstallAddressReport(string root, string decode = "base64 -d")
     {
         static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s.Replace("\r\n", "\n")));
         return $"mkdir -p {root}/usr/local/sbin {root}/etc/systemd/system/multi-user.target.wants; "
-               + $"echo {B64(ReportScript)} | base64 -d > {root}/usr/local/sbin/gpupvm-ip; "
+               + $"echo {B64(ReportScript)} | {decode} > {root}/usr/local/sbin/gpupvm-ip; "
                + $"chmod 755 {root}/usr/local/sbin/gpupvm-ip; "
-               + $"echo {B64(ReportUnit)} | base64 -d > {root}/etc/systemd/system/gpupvm-ip.service; "
+               + $"echo {B64(ReportUnit)} | {decode} > {root}/etc/systemd/system/gpupvm-ip.service; "
                + $"ln -sf /etc/systemd/system/gpupvm-ip.service {root}/etc/systemd/system/multi-user.target.wants/gpupvm-ip.service";
     }
 
     public const string DebianSeedLabel = "GPUPVMSEED";
     private const string DebianSeedFile = "preseed.img";
+
+    /// <summary>The installer's own environment is minimal, so this uses the installed system's base64.</summary>
+    private const string DebianDecode = "chroot /target base64 -d";
 
     public static LinuxInstallPlan Build(LinuxIsoInfo iso, LinuxAccount a, string currentMenu = "") => iso.Installer switch
     {
@@ -200,7 +203,7 @@ public static partial class LinuxAutoinstall
     private static LinuxInstallPlan Debian(LinuxAccount a, string menu)
     {
         var (kernel, _, initrd) = FindInstallEntry(menu);
-        var tasks = a.Desktop ? "standard, ssh-server, gnome-desktop" : "standard, ssh-server";
+        var tasks = a.Desktop ? "standard, ssh-server, desktop, gnome-desktop" : "standard, ssh-server";
         var preseed = $$"""
             d-i debian-installer/locale string {{a.Locale.Split('.')[0]}}
             d-i keyboard-configuration/xkb-keymap select us
@@ -228,15 +231,19 @@ public static partial class LinuxAutoinstall
             d-i partman/confirm boolean true
             d-i partman/confirm_nooverwrite boolean true
             d-i apt-setup/cdrom/set-first boolean false
+            d-i apt-setup/cdrom/set-next boolean false
+            d-i apt-setup/cdrom/set-failed boolean false
             d-i apt-setup/disable-cdrom-entries boolean true
-            d-i tasksel/first multiselect {{tasks}}
+            d-i apt-setup/use_mirror boolean true
+            d-i apt-setup/services-select multiselect security, updates
+            tasksel tasksel/first multiselect {{tasks}}
             d-i pkgsel/include string openssh-server sudo
-            d-i pkgsel/upgrade select none
+            d-i pkgsel/upgrade select full-upgrade
             popularity-contest popularity-contest/participate boolean false
             d-i grub-installer/only_debian boolean true
             d-i grub-installer/bootdev string default
             d-i grub-installer/force-efi-extra-removable boolean true
-            d-i preseed/late_command string {{InstallAddressReport("/target")}}
+            d-i preseed/late_command string {{InstallAddressReport("/target", DebianDecode)}}
             d-i finish-install/reboot_in_progress note
             d-i debian-installer/exit/poweroff boolean true
 

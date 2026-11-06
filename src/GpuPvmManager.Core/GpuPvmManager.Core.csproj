@@ -9,7 +9,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Events\KnownEvents.json" LogicalName="GpuPvmManager.Core.KnownEvents.json" />
-    <EmbeddedResource Include="Drivers\mesa-26.0.8-d3d12-kms.patch" LogicalName="GpuPvmManager.Core.MesaDesktop.patch" />
+    <EmbeddedResource Include="Drivers\mesa-26.0.8-d3d12-kms.patch" LogicalName="GpuPvmManager.Core.mesa-26.0.8-d3d12-kms.patch" />
+    <EmbeddedResource Include="Drivers\mesa-25.0.7-d3d12-kms.patch" LogicalName="GpuPvmManager.Core.mesa-25.0.7-d3d12-kms.patch" />
   </ItemGroup>
 
   <ItemGroup>

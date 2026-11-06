@@ -338,7 +338,8 @@ public sealed class LinuxGuestService(
         if (LinuxGuestPlan.BuildDesktop(guest.Family) is not { } script)
             return new BuildProblem($"The app can't put the desktop on the GPU on {guest.PrettyName}.", "");
 
-        Upload(s, $"{Staging}/{LinuxGuestPlan.DesktopPatchFile}", LinuxGuestPlan.MesaDesktopPatch());
+        foreach (var patch in LinuxGuestPlan.MesaDesktopPatches)
+            Upload(s, $"{Staging}/{patch}", LinuxGuestPlan.MesaDesktopPatch(patch));
         Upload(s, $"{Staging}/build-desktop.sh", Encoding.UTF8.GetBytes(script));
         var percent = 0;
         try
