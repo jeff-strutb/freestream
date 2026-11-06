@@ -152,7 +152,7 @@ public class LinuxDeployTests
     [Fact]
     public void Unsupported_iso_is_refused_with_its_reason()
     {
-        var info = new LinuxIsoInfo(LinuxInstaller.Unsupported, "Arch", "No installer.");
+        var info = new LinuxIsoInfo(LinuxInstaller.Refused, "Arch", "No installer.");
         Assert.False(info.CanInstallSilently);
         Assert.Equal("No installer.", Assert.Throws<InvalidOperationException>(() => LinuxAutoinstall.Build(info, Account)).Message);
     }
@@ -166,7 +166,7 @@ public class LinuxDeployTests
         Assert.Equal(expected, LinuxAutoinstall.LocaleFor(culture));
 
     [Fact]
-    public void Catalog_offers_ubuntu_desktop_and_server()
+    public void Catalog_offers_ubuntu_desktop()
     {
         var series = DistroCatalog.UbuntuSeries(Fixture("ubuntu-meta-release-lts.txt"));
         Assert.Equal("26.04", series);
@@ -174,7 +174,6 @@ public class LinuxDeployTests
         var desktop = DistroCatalog.UbuntuDesktop(series, sums);
         Assert.Equal("ubuntu-26.04.1-desktop-amd64.iso", desktop.FileName);
         Assert.Equal("601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f", desktop.Sha256);
-        Assert.Equal("ubuntu-26.04.1-live-server-amd64.iso", DistroCatalog.UbuntuServer(series, sums).FileName);
     }
 
     [Fact]
@@ -189,7 +188,6 @@ public class LinuxDeployTests
 
     [Theory]
     [InlineData("ubuntu-desktop", false, true)]
-    [InlineData("ubuntu-server", false, false)]
     [InlineData("debian", true, null)]
     public void Catalog_knows_what_each_image_needs(string id, bool network, bool? desktop)
     {
@@ -294,9 +292,9 @@ public class LinuxDeployTests
         Assert.Contains("UEFI", check.Reason);
     }
 
-    private static byte[] Wim(int major)
+    private static byte[] Wim(int major = 10, int build = 26100, string type = "Client")
     {
-        var xml = Encoding.Unicode.GetBytes($"﻿<WIM><IMAGE INDEX=\"1\"><WINDOWS><VERSION><MAJOR>{major}</MAJOR><MINOR>0</MINOR></VERSION></WINDOWS></IMAGE></WIM>");
+        var xml = Encoding.Unicode.GetBytes($"﻿<WIM><IMAGE INDEX=\"1\"><WINDOWS><INSTALLATIONTYPE>{type}</INSTALLATIONTYPE><VERSION><MAJOR>{major}</MAJOR><MINOR>0</MINOR><BUILD>{build}</BUILD></VERSION></WINDOWS></IMAGE></WIM>");
         var wim = new byte[208 + xml.Length];
         "MSWIM"u8.CopyTo(wim);
         BitConverter.TryWriteBytes(wim.AsSpan(72), (long)xml.Length);
@@ -308,22 +306,44 @@ public class LinuxDeployTests
     [Fact]
     public void A_windows_iso_that_only_has_udf_installs_silently()
     {
-        var check = CheckWindowsUdfIso(Wim(10));
+        var check = CheckWindowsUdfIso(Wim());
         Assert.Equal(OsKind.Windows, check.Kind);
         Assert.Equal(OsInstall.Silent, check.Install);
     }
 
-    [Fact]
-    public void Windows_older_than_10_is_refused()
+    [Theory]
+    [InlineData(6, 7601, "Client", "isn't Windows 11")] // Windows 7
+    [InlineData(10, 19045, "Client", "isn't Windows 11")] // Windows 10
+    [InlineData(10, 26100, "Server", "Windows Server")]
+    [InlineData(10, 26100, "Server Core", "Windows Server")]
+    public void Only_windows_11_is_accepted(int major, int build, string type, string reason)
     {
-        var check = CheckWindowsUdfIso(Wim(6));
+        var check = CheckWindowsUdfIso(Wim(major, build, type));
         Assert.Equal(OsInstall.Unusable, check.Install);
-        Assert.Contains("Windows 10", check.Reason);
+        Assert.Contains(reason, check.Reason);
     }
 
     [Fact]
-    public void An_image_whose_version_cannot_be_read_is_not_refused() =>
-        Assert.Equal(OsInstall.Silent, CheckWindowsUdfIso(new byte[300]).Install);
+    public void A_windows_image_that_cannot_be_confirmed_is_refused()
+    {
+        var check = CheckWindowsUdfIso(new byte[300]);
+        Assert.Equal(OsInstall.Unusable, check.Install);
+        Assert.Contains("couldn't confirm", check.Reason);
+    }
+
+    [Theory]
+    [InlineData("Debian GNU/Linux 13.7.0 \"Trixie\" - Official amd64 DVD Binary-1 with firmware 20260905-10:00", true)]
+    [InlineData("Ubuntu 26.04.1 LTS \"Resolute Raccoon\" - Release amd64 (20260806)", true)]
+    [InlineData("Ubuntu-Server 24.04 LTS \"Noble Numbat\" - Release amd64 (20240423)", false)]
+    [InlineData("Xubuntu 26.04 LTS - Release amd64", false)]
+    [InlineData("Kubuntu 26.04 LTS - Release amd64", false)]
+    [InlineData("Ubuntu-MATE 26.04 LTS - Release amd64", false)]
+    [InlineData("Ubuntu MATE 26.04 LTS - Release amd64", false)]
+    [InlineData("Kali GNU/Linux 2026.1 - Official amd64", false)]
+    [InlineData("Linux Mint 22 - Release amd64", false)]
+    [InlineData(null, false)]
+    public void Only_stock_ubuntu_and_debian_labels_pass(string? label, bool stock) =>
+        Assert.Equal(stock, LinuxIsoDetector.IsStockLabel(label));
 
     /// <summary>As Microsoft's discs are: a notice in ISO 9660, everything else in UDF.</summary>
     private static OsCheck CheckWindowsUdfIso(byte[] wim)

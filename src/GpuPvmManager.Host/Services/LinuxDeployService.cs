@@ -37,7 +37,7 @@ public sealed class LinuxDeployService(PowerShellRunner runner, DownloadService 
     {
         var series = DistroCatalog.UbuntuSeries(await downloads.GetStringAsync(DistroCatalog.UbuntuFeed, ct: ct).ConfigureAwait(false));
         var sums = await downloads.GetStringAsync($"https://releases.ubuntu.com/{series}/SHA256SUMS", ct: ct).ConfigureAwait(false);
-        return [DistroCatalog.UbuntuDesktop(series, sums), DistroCatalog.UbuntuServer(series, sums)];
+        return [DistroCatalog.UbuntuDesktop(series, sums)];
     }
 
     private async Task<DistroImage> Debian(CancellationToken ct) =>

@@ -32,12 +32,6 @@ public static partial class DistroCatalog
         return new DistroImage("ubuntu-desktop", $"Ubuntu {series} LTS Desktop", $"https://releases.ubuntu.com/{series}/{file}", file, sha);
     }
 
-    public static DistroImage UbuntuServer(string series, string sha256Sums)
-    {
-        var (file, sha) = Newest(sha256Sums, UbuntuServerFile());
-        return new DistroImage("ubuntu-server", $"Ubuntu {series} LTS Server", $"https://releases.ubuntu.com/{series}/{file}", file, sha);
-    }
-
     public static DistroImage Debian(string sha256Sums)
     {
         var (file, sha) = Newest(sha256Sums, DebianFile());
@@ -48,13 +42,8 @@ public static partial class DistroCatalog
     /// <summary>Whether the install fetches its packages from the internet.</summary>
     public static bool NeedsNetwork(string id) => id is "debian";
 
-    /// <summary>A desktop or a server is what this image is, so there's nothing to choose.</summary>
-    public static bool? FixedDesktop(string id) => id switch
-    {
-        "ubuntu-desktop" => true,
-        "ubuntu-server" => false,
-        _ => null,
-    };
+    /// <summary>A desktop is what this image is, so there's nothing to choose.</summary>
+    public static bool? FixedDesktop(string id) => id == "ubuntu-desktop" ? true : null;
 
     private static (string File, string Sha) Newest(string sums, Regex fileName)
     {
@@ -69,8 +58,6 @@ public static partial class DistroCatalog
 
     [GeneratedRegex(@"^Version:\s+(?<series>\d+\.\d+)", RegexOptions.Multiline)]
     private static partial Regex UbuntuVersion();
-    [GeneratedRegex(@"^ubuntu-(?<version>\d+\.\d+(?:\.\d+)*)-live-server-amd64\.iso$")]
-    private static partial Regex UbuntuServerFile();
     [GeneratedRegex(@"^ubuntu-(?<version>\d+\.\d+(?:\.\d+)*)-desktop-amd64\.iso$")]
     private static partial Regex UbuntuDesktopFile();
     [GeneratedRegex(@"^debian-(?<version>\d+\.\d+\.\d+)-amd64-DVD-1\.iso$")]

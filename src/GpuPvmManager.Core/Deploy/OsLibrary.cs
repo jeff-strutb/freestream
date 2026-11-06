@@ -22,7 +22,9 @@ public sealed record SavedOs(string Id, string Name, OsKind Kind, string Path, b
 public static class OsIdentifier
 {
     private const string UefiLoader = "EFI/BOOT/BOOTX64.EFI";
-    private const int MinWindowsMajor = 10;
+    private const string Supported = "The app only supports Windows 11, stock Ubuntu Desktop and stock Debian.";
+    /// <summary>Windows 11 is still major version 10; its first build was 22000.</summary>
+    private const int Windows11Major = 10, Windows11FirstBuild = 22000;
 
     public static OsCheck Check(IsoImage iso)
     {
@@ -33,26 +35,32 @@ public static class OsIdentifier
         var name = linux?.Name ?? (string.IsNullOrEmpty(iso.VolumeId) ? "Windows" : iso.VolumeId);
         var unsigned = iso.ReadAllBytes(UefiLoader) is { } loader && !IsSigned(loader);
 
-        if (windows && WindowsMajorVersion(iso) is < MinWindowsMajor)
-            return new OsCheck(kind, name, OsInstall.Unusable, "This is older than Windows 10, which can't use a partitioned GPU, so the app can't install it.");
+        if (windows && WindowsProblem(iso) is { } problem)
+            return new OsCheck(kind, name, OsInstall.Unusable, problem);
         if (!bootable)
             return new OsCheck(kind, name, OsInstall.Unusable, "This ISO has no UEFI boot files, so a Generation 2 virtual machine can't start it.");
-        if (windows)
-            return iso.Exists("sources/install.wim") || iso.Exists("sources/install.esd")
-                ? new OsCheck(kind, name, OsInstall.Silent, "", unsigned)
-                : new OsCheck(kind, name, OsInstall.Manual, "It has no Windows image for the app to apply, so it will be attached for you to install by hand.", unsigned);
-        if (linux!.Installer == LinuxInstaller.Refused)
-            return new OsCheck(kind, name, OsInstall.Unusable, linux.Reason, unsigned);
-        return linux.CanInstallSilently
-            ? new OsCheck(kind, name, OsInstall.Silent, "", unsigned)
-            : new OsCheck(kind, name, OsInstall.Manual, linux.Reason, unsigned);
+        return linux is { Installer: LinuxInstaller.Refused }
+            ? new OsCheck(kind, name, OsInstall.Unusable, linux.Reason, unsigned)
+            : new OsCheck(kind, name, OsInstall.Silent, "", unsigned);
     }
 
-    /// <summary>
-    /// The Windows major version in the ISO's image file, from the XML every WIM and ESD keeps uncompressed: 6 for Windows 7, 8
-    /// and 8.1, 10 for Windows 10 and 11. Null when it can't be read, which isn't evidence that the ISO is too old.
-    /// </summary>
-    private static int? WindowsMajorVersion(IsoImage iso)
+    /// <summary>Why a Windows ISO can't be used, or null when it's Windows 11. Anything that can't be confirmed is refused.</summary>
+    private static string? WindowsProblem(IsoImage iso)
+    {
+        if (ReadImageXml(iso) is not { } xml) return $"The app couldn't confirm this is Windows 11. {Supported}";
+        var major = Regex.Match(xml, "<MAJOR>([0-9]{1,5})</MAJOR>");
+        var build = Regex.Match(xml, "<BUILD>([0-9]{1,7})</BUILD>");
+        var type = Regex.Match(xml, "<INSTALLATIONTYPE>([^<]+)</INSTALLATIONTYPE>");
+        if (!major.Success || !build.Success || !type.Success) return $"The app couldn't confirm this is Windows 11. {Supported}";
+        if (type.Groups[1].Value != "Client") return $"This is Windows Server. {Supported}";
+        return int.Parse(major.Groups[1].Value, CultureInfo.InvariantCulture) == Windows11Major
+               && int.Parse(build.Groups[1].Value, CultureInfo.InvariantCulture) >= Windows11FirstBuild
+            ? null
+            : $"This isn't Windows 11. {Supported}";
+    }
+
+    /// <summary>The XML that every WIM and ESD keeps uncompressed, describing its images. Null when it can't be read.</summary>
+    private static string? ReadImageXml(IsoImage iso)
     {
         const int headerSize = 208, xmlSizeAt = 72, xmlOffsetAt = 80, largestXml = 16 * 1024 * 1024;
         if ((iso.Find("sources/install.wim") ?? iso.Find("sources/install.esd")) is not { Size: >= headerSize } image) return null;
@@ -64,9 +72,7 @@ public static class OsIdentifier
             var size = BitConverter.ToInt64(header, xmlSizeAt) & 0x00FF_FFFF_FFFF_FFFF;
             var offset = BitConverter.ToInt64(header, xmlOffsetAt);
             if (size is <= 0 or > largestXml || offset < headerSize || offset + size > image.Size) return null;
-            var xml = Encoding.Unicode.GetString(iso.ReadRange(image, offset, (int)size));
-            var major = Regex.Match(xml, "<MAJOR>([0-9]{1,5})</MAJOR>");
-            return major.Success ? int.Parse(major.Groups[1].Value, CultureInfo.InvariantCulture) : null;
+            return Encoding.Unicode.GetString(iso.ReadRange(image, offset, (int)size));
         }
         catch (Exception ex) when (ex is EndOfStreamException or IOException or ArgumentException)
         {

@@ -121,12 +121,14 @@ contents. Hyper-V can't pass kernel options, so:
 The seed is a DVD, so an installer can't choose it as the target disk. The patch pads the new menu to the old
 file's exact length, so no ISO structure changes; the original ISO is never touched. Each installer powers the VM
 off when it finishes, which is the app's signal. It then removes both DVD drives, boots from the disk, and fails if
-the disk is under 1 GB. Stays manual, with the reason shown: any other ISO the app doesn't refuse, such as Linux Mint
-and other live installers.
+the disk is under 1 GB.
 
-Supported distributions are limited to those the app can build the GPU drivers on (Jeff, 2026-11-05): Ubuntu and Debian.
-This replaces the Fedora, RHEL-family, openSUSE and Arch support above and in earlier notes. Their downloads and answer
-files are gone, and Add ISO... refuses their ISOs. Debian stays until a run shows whether it can build them.
+Supported guests are Windows 11, stock Ubuntu Desktop and stock Debian (Jeff, 2026-11-06). New VM and Add ISO... refuse every
+other ISO and say why: older Windows, Windows Server, Ubuntu Server, flavours, derivatives and other distributions. This
+replaces the Fedora, RHEL-family, openSUSE and Arch support above and in earlier notes, and the manual install of unrecognized
+ISOs. Stock means the disc's `.disk/info` starts with `Ubuntu <digit>` or `Debian GNU/Linux <digit>`. Windows 11 means the
+image file's XML says major version 10, build 22000 or later, installation type Client; a Windows image it can't confirm is
+refused. A supported ISO can still be installed by hand.
 
 SteamOS was investigated and dropped. Valve's only image is a Steam Deck recovery image; its installer hard-codes
 `/dev/nvme0n1`, and its `linux-neptune` kernel (3.8.14) has no Hyper-V support (`CONFIG_HYPERV` off), so it can't
@@ -147,8 +149,7 @@ the user's own file where it is, which is how Windows gets in: Microsoft has no 
 are preferred because copying from disc is far faster than the package manager: Ubuntu Desktop and Debian DVD-1.
 
 New VM has a Secure Boot switch, off by default for Windows and Linux. This replaces always turning it on at creation.
-Add ISO... checks each ISO: installs silently, manual install (with the reason), or refused if it has no UEFI boot files or
-is a distribution the app can't build the GPU drivers on.
+Add ISO... checks each ISO: it installs silently, or it's refused with the reason.
 The switch is disabled for an ISO with an unsigned loader, so it stays off.
 
 An automatic Linux install now continues into GPU setup with the account it made, so nothing is left to do by hand. The
@@ -216,11 +217,8 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   Microsoft's ISOs show only a notice in ISO 9660: a real one (Windows 11 IoT Enterprise LTSC 2024) was called Linux and manual.
   New VM takes an optional product key for editions that ask for one, such as LTSC (Jeff, 2026-11-05). It goes in the answer
   file's specialize pass, the only pass Microsoft allows, and isn't journaled. Its form is checked; an invalid key stops Setup.
-- [ ] Windows 10 guests. New VM no longer says Windows 11 only, but nothing has run. Secondary sources list Windows 10 as a GPU-P
-  guest, and community projects warn that a guest on a different Windows version from the host can crash, so Windows 11 goes
-  first. Windows 7 can't be supported: no Generation 2 boot, PowerShell Direct or GPU-P driver model. New VM and Add ISO... refuse
-  anything older than Windows 10 (Jeff, 2026-11-06), going by the version in the ISO's image file; that takes in 8 and 8.1, which
-  can't partition a GPU either. An image whose version can't be read isn't refused. Compiled, not run on a real ISO.
+- [ ] The ISO refusals against real ISOs. Compiled, not tried on one. The Ubuntu Desktop label comes from the
+  format on Ubuntu's discs, not from reading a real 26.04 disc; if it differs, stock Ubuntu Desktop is refused.
 - [x] Ubuntu Desktop ISO with a static IP, through New VM (Jeff's own use, reported 2026-11-05).
 - [ ] Ubuntu's journal stream over COM1 with Secure Boot on. If nothing arrives, the app falls back to the disk figure.
 - [ ] Static IP on Debian and Windows.

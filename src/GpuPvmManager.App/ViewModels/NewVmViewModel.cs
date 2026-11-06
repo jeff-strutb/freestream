@@ -85,8 +85,8 @@ public partial class NewVmViewModel(
     [ObservableProperty] private string _staticGateway = "";
     [ObservableProperty] private string _staticDns = "";
     // 5. Operating system
-    public IReadOnlyList<string> GuestOsChoices { get; } = ["Windows", "Linux"];
-    [ObservableProperty] private string _selectedGuestOs = "Windows";
+    public IReadOnlyList<string> GuestOsChoices { get; } = ["Windows 11", "Linux"];
+    [ObservableProperty] private string _selectedGuestOs = "Windows 11";
     public bool IsLinux => SelectedGuestOs == "Linux";
     [ObservableProperty] private string _isoPath = "";
     [ObservableProperty] private bool _autoDeploy = true;

@@ -4,8 +4,8 @@ using System.Text.RegularExpressions;
 namespace GpuPvmManager.Core.Deploy;
 
 /// <summary>The installer on an ISO, which decides how it can be automated.</summary>
-/// <remarks>Unsupported attaches for a manual install. Refused is a distribution the app can't build the GPU drivers on.</remarks>
-public enum LinuxInstaller { Unsupported, Subiquity, DebianInstaller, Refused }
+/// <remarks>Refused is anything but stock Ubuntu Desktop and stock Debian.</remarks>
+public enum LinuxInstaller { Subiquity, DebianInstaller, Refused }
 
 /// <summary>What was found on an ISO.</summary>
 /// <param name="Name">The distribution, from the ISO's own label.</param>
@@ -45,24 +45,29 @@ public sealed record LinuxInstallPlan(
 /// <summary>Recognizes the installer on a Linux ISO from files it can't exist without.</summary>
 public static class LinuxIsoDetector
 {
-    private const string NoGpuDrivers = "The app can only build the GPU drivers on Ubuntu and Debian, so it doesn't support this distribution.";
+    private const string NotSupported = "The app only supports Windows 11, stock Ubuntu Desktop and stock Debian, so it can't use this ISO.";
 
     public static LinuxIsoInfo Detect(IsoImage iso)
     {
         var label = iso.ReadText(".disk/info")?.Split('\n')[0].Trim();
         var name = string.IsNullOrEmpty(label) ? iso.VolumeId : label;
 
-        if (iso.Exists("casper/vmlinuz") && iso.Exists("casper/install-sources.yaml"))
-            return new LinuxIsoInfo(LinuxInstaller.Subiquity, name,
-                DesktopImage: iso.ReadText("casper/install-sources.yaml")!.Contains("variant: desktop", StringComparison.Ordinal));
-        if (iso.Exists("install.amd/vmlinuz") && iso.Exists("boot/grub/grub.cfg"))
-            return new LinuxIsoInfo(LinuxInstaller.DebianInstaller, name);
-        // Fedora and the RHEL family, Fedora's live ISOs, openSUSE and Arch.
-        if (iso.Exists("images/pxeboot/vmlinuz") || iso.Exists("LiveOS/squashfs.img") || iso.Exists("boot/x86_64/loader/linux") || iso.Exists("arch/boot/x86_64/vmlinuz-linux"))
-            return new LinuxIsoInfo(LinuxInstaller.Refused, name, NoGpuDrivers);
-        return new LinuxIsoInfo(LinuxInstaller.Unsupported, name,
-            "Its installer has no way to run unattended, so it will be attached for you to install by hand.");
+        if (IsStockLabel(label))
+        {
+            if (iso.Exists("casper/vmlinuz") && iso.ReadText("casper/install-sources.yaml") is { } sources && sources.Contains("variant: desktop", StringComparison.Ordinal))
+                return new LinuxIsoInfo(LinuxInstaller.Subiquity, name, DesktopImage: true);
+            if (iso.Exists("install.amd/vmlinuz") && iso.Exists("boot/grub/grub.cfg"))
+                return new LinuxIsoInfo(LinuxInstaller.DebianInstaller, name);
+        }
+        return new LinuxIsoInfo(LinuxInstaller.Refused, name, NotSupported);
     }
+
+    /// <summary>
+    /// Whether a disc's .disk/info names Ubuntu or Debian themselves. Flavours and derivatives put their own name first
+    /// ("Xubuntu 26.04", "Ubuntu-Server 24.04", "Kali GNU/Linux"), and share these installers, so the installer alone can't tell.
+    /// </summary>
+    public static bool IsStockLabel(string? label) =>
+        label is not null && Regex.IsMatch(label, @"^(Ubuntu|Debian GNU/Linux) [0-9]");
 }
 
 /// <summary>
