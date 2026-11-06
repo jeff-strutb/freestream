@@ -121,6 +121,19 @@ public static partial class LinuxAutoinstall
     /// <summary>The installer's own environment is minimal, so this uses the installed system's base64.</summary>
     private const string DebianDecode = "chroot /target base64 -d";
 
+    /// <summary>
+    /// Before the base system goes in. The installer's keyboard step doesn't run in this mode, so /etc/default/keyboard is
+    /// never made, and console-setup's base-installer hook stops at copying it, before it marks the keyboard questions as seen
+    /// in the target. keyboard-configuration, pulled in with the desktop, then asks for a layout at critical priority. With this
+    /// file the hook finishes. apt-cdrom tries every drive and fails on the seed, which has served its purpose by now, so every
+    /// drive but the installer's goes away.
+    /// </summary>
+    private const string DebianEarlyCommand =
+        "mkdir -p /etc/default; k=/etc/default/keyboard; echo XKBMODEL=pc105 > $k; echo XKBLAYOUT=us >> $k; echo XKBVARIANT= >> $k; " +
+        "echo XKBOPTIONS= >> $k; echo BACKSPACE=guess >> $k; " +
+        "c=$(grep ' /cdrom ' /proc/mounts | cut -d' ' -f1); " +
+        "if [ -n \"$c\" ]; then for s in /sys/block/sr*; do [ \"/dev/${s##*/}\" = \"$c\" ] || echo 1 > \"$s/device/delete\"; done; fi";
+
     public static LinuxInstallPlan Build(LinuxIsoInfo iso, LinuxAccount a, string currentMenu = "") => iso.Installer switch
     {
         LinuxInstaller.Subiquity => Subiquity(iso, a, currentMenu),
@@ -222,6 +235,7 @@ public static partial class LinuxAutoinstall
             d-i clock-setup/utc boolean true
             d-i time/zone string {{a.TimeZone}}
             d-i clock-setup/ntp boolean true
+            d-i partman/early_command string {{DebianEarlyCommand}}
             d-i partman-auto/method string regular
             d-i partman-auto/choose_recipe select atomic
             d-i partman-partitioning/choose_label string gpt
@@ -233,6 +247,7 @@ public static partial class LinuxAutoinstall
             d-i apt-setup/cdrom/set-first boolean false
             d-i apt-setup/cdrom/set-next boolean false
             d-i apt-setup/cdrom/set-failed boolean false
+            d-i apt-setup/cdrom/failed note
             d-i apt-setup/disable-cdrom-entries boolean true
             d-i apt-setup/use_mirror boolean true
             d-i apt-setup/services-select multiselect security, updates

@@ -179,13 +179,15 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   D3D12 with no libLLVM, boot service ran and succeeded, about 74 s for the step by the guest's clock. Not done: the boot
   service's fallback with a GPU actually removed, an Ubuntu Mesa update (the /opt copy keeps working but stops getting fixes
   until rebuilt).
-- [ ] Debian 13 end to end. Everything is prepared from its real sources (2026-11-05) and nothing has run. Its Mesa 25.0.7 has
-  its own port of the patch, which applies cleanly to Debian's source. dxgkrnl 6.6.y gets the three changes kernel 6.12
-  needs, found by comparing it with 6.18.y and against 6.12's headers. The preseed now does a full upgrade (a DVD kernel's
-  headers can leave the archive), selects GNOME through tasksel, and decodes with the target's base64. hyperv_fb is
-  blacklisted where it exists, so GNOME gets a DRM device. Every package setup names exists in trixie except spirv-tools-dev,
-  which it skips. Unproven: Mutter 48 with the patch, and anything only a run can show. A Mesa with no patch stops at that
-  step, the desktop stays on the CPU, and setup says so.
+- [x] The GPU desktop on Debian 13.7 through New VM (2026-11-05, read in the guest): dxgkrnl 6.6.y built on kernel 6.12 with
+  three changes (`eventfd_signal`, `vmalloc.h`, the write lock), the Mesa 25.0.7 port built, gnome-shell under Mutter 48 on
+  D3D12 with no libLLVM, hyperv_drm in use, vkcube on the 7900 XTX with nothing set. That run needed two answers by hand.
+- [ ] Debian's install with no prompts. `apt-cdrom` tries every drive and failed on the seed (`Found 0 package indexes`), and
+  keyboard-configuration asked for a layout at critical priority: the installer's keyboard step never made
+  /etc/default/keyboard, so console-setup's base-installer hook stopped at copying it (`can't stat`), before it marks the
+  questions as seen. The preseed now makes that file and removes the seed drive before the base system goes in, and marks the
+  apt-cdrom error as answered. Worked out from the installer log and Debian's sources; compiled, not run. A Mesa with no patch
+  stops at the desktop step, the desktop stays on the CPU, and setup says so.
 - [ ] Dozen registered system-wide in /etc/vulkan/icd.d, so desktop-launched Vulkan programs get the GPU with no `gpu-run`.
   By hand on that guest, across a reboot: Dozen lists first, ahead of lavapipe, vkcube picks the 7900 XTX with nothing set,
   and gnome-shell has no Vulkan driver loaded. New VM now does this on a clean guest (2026-11-05, read in the guest: the

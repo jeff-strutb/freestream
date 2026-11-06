@@ -378,6 +378,15 @@ public class LinuxDeployTests
     }
 
     [Fact]
+    public void Debian_asks_nothing_about_the_keyboard_or_the_seed_drive()
+    {
+        var preseed = Text(LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "D"), Account, Fixture("grub-debian-13.cfg")), "preseed.img");
+        Assert.Contains("\nd-i partman/early_command string mkdir -p /etc/default; k=/etc/default/keyboard; echo XKBMODEL=pc105 > $k; echo XKBLAYOUT=us >> $k;", preseed);
+        Assert.Contains("c=$(grep ' /cdrom ' /proc/mounts | cut -d' ' -f1); if [ -n \"$c\" ]; then for s in /sys/block/sr*; do [ \"/dev/${s##*/}\" = \"$c\" ] || echo 1 > \"$s/device/delete\"; done; fi\n", preseed);
+        Assert.Contains("d-i apt-setup/cdrom/failed note\n", preseed);
+    }
+
+    [Fact]
     public void Debian_static_ip_turns_off_autoconfig_in_the_preseed()
     {
         var plan = LinuxAutoinstall.Build(new LinuxIsoInfo(LinuxInstaller.DebianInstaller, "Debian"), Account with { Network = Ip }, Fixture("grub-debian-13.cfg"));
