@@ -294,6 +294,104 @@ public class LinuxDeployTests
         Assert.Contains("UEFI", check.Reason);
     }
 
+    private static byte[] Wim(int major)
+    {
+        var xml = Encoding.Unicode.GetBytes($"﻿<WIM><IMAGE INDEX=\"1\"><WINDOWS><VERSION><MAJOR>{major}</MAJOR><MINOR>0</MINOR></VERSION></WINDOWS></IMAGE></WIM>");
+        var wim = new byte[208 + xml.Length];
+        "MSWIM"u8.CopyTo(wim);
+        BitConverter.TryWriteBytes(wim.AsSpan(72), (long)xml.Length);
+        BitConverter.TryWriteBytes(wim.AsSpan(80), 208L);
+        xml.CopyTo(wim, 208);
+        return wim;
+    }
+
+    [Fact]
+    public void A_windows_iso_that_only_has_udf_installs_silently()
+    {
+        var check = CheckWindowsUdfIso(Wim(10));
+        Assert.Equal(OsKind.Windows, check.Kind);
+        Assert.Equal(OsInstall.Silent, check.Install);
+    }
+
+    [Fact]
+    public void Windows_older_than_10_is_refused()
+    {
+        var check = CheckWindowsUdfIso(Wim(6));
+        Assert.Equal(OsInstall.Unusable, check.Install);
+        Assert.Contains("Windows 10", check.Reason);
+    }
+
+    [Fact]
+    public void An_image_whose_version_cannot_be_read_is_not_refused() =>
+        Assert.Equal(OsInstall.Silent, CheckWindowsUdfIso(new byte[300]).Install);
+
+    /// <summary>As Microsoft's discs are: a notice in ISO 9660, everything else in UDF.</summary>
+    private static OsCheck CheckWindowsUdfIso(byte[] wim)
+    {
+        var seed = SeedIso.Build("WINDOWS", new Dictionary<string, byte[]> { ["readme.txt"] = "hi"u8.ToArray() });
+        const int sector = IsoImage.SectorSize, partition = 300;
+        var image = new byte[600 * sector];
+        seed.CopyTo(image, 0);
+        void Put(int lba, int offset, uint value) => BitConverter.TryWriteBytes(image.AsSpan(lba * sector + offset), value);
+        void Tag(int lba, ushort tag) => BitConverter.TryWriteBytes(image.AsSpan(lba * sector), tag);
+
+        Tag(256, 2); Put(256, 16, 3 * sector); Put(256, 20, 257);
+        Tag(257, 5); Put(257, 188, partition);
+        Tag(258, 6); Put(258, 252, 0);
+        Tag(259, 8);
+        Tag(partition, 256); Put(partition, 404, 1);
+
+        var next = 1;
+        int Directory(params (string Name, int Entry)[] children)
+        {
+            var entry = next++;
+            var data = next++;
+            var at = (partition + data) * sector;
+            foreach (var (name, child) in children)
+            {
+                var units = Encoding.BigEndianUnicode.GetBytes(name);
+                BitConverter.TryWriteBytes(image.AsSpan(at), (ushort)257);
+                image[at + 19] = (byte)(units.Length + 1);
+                BitConverter.TryWriteBytes(image.AsSpan(at + 24), (uint)child);
+                image[at + 38] = 16;
+                units.CopyTo(image, at + 39);
+                at += (38 + units.Length + 1 + 3) & ~3;
+            }
+            var used = at - (partition + data) * sector;
+            Tag(partition + entry, 261);
+            BitConverter.TryWriteBytes(image.AsSpan((partition + entry) * sector + 56), (long)used);
+            Put(partition + entry, 172, 8);
+            Put(partition + entry, 176, (uint)used);
+            Put(partition + entry, 180, (uint)data);
+            return entry;
+        }
+
+        int Contents(byte[] data)
+        {
+            const int block = 100;
+            var entry = next++;
+            data.CopyTo(image, (partition + block) * sector);
+            Tag(partition + entry, 261);
+            BitConverter.TryWriteBytes(image.AsSpan((partition + entry) * sector + 56), (long)data.Length);
+            Put(partition + entry, 172, 8);
+            Put(partition + entry, 176, (uint)data.Length);
+            Put(partition + entry, 180, block);
+            return entry;
+        }
+
+        var root = next; // The root is entered first in the file set, so it's built with its children's numbers known.
+        next = 20;
+        var sources = Directory(("install.wim", Contents(wim)));
+        var loader = Directory();
+        var boot = Directory(("BOOTX64.EFI", loader));
+        var efi = Directory(("boot", boot));
+        next = root;
+        Directory(("efi", efi), ("sources", sources));
+
+        using var s = new MemoryStream(image);
+        return OsIdentifier.Check(IsoImage.Open(s));
+    }
+
     [Theory]
     [InlineData("GPUPVM-IP 192.168.1.25", "192.168.1.25")]
     [InlineData("noise GPUPVM-IP 10.0.0.7", "10.0.0.7")]

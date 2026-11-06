@@ -32,6 +32,7 @@ public sealed record CreateVmRequest
     public string Locale { get; init; } = "en-US";
     public string? AdminName { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public string? AdminPassword { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? ProductKey { get; init; }
     public string? GpuInstancePath { get; init; }
     public int GpuPercent { get; init; } = 100;
     public GuestOs GuestOs { get; init; } = GuestOs.Windows;
@@ -244,7 +245,7 @@ public sealed class VmOperations(
                         if (r.AutoDeploy)
                             await images.DeployAsync(r.VhdxPath, r.VhdxSizeBytes, r.IsoPath!, r.ImageIndex,
                                 new UnattendOptions(r.AdminName!, r.AdminPassword ?? throw new InvalidOperationException("The administrator password is required."),
-                                    r.Name, r.UiLanguage, r.Locale),
+                                    r.Name, r.UiLanguage, r.Locale, r.ProductKey),
                                 r.StaticIp, Sub(report, CreateSteps.Disk), ct).ConfigureAwait(false);
                         else
                             await images.CreateEmptyDiskAsync(r.VhdxPath, r.VhdxSizeBytes, ct).ConfigureAwait(false);
@@ -325,7 +326,9 @@ public sealed class VmOperations(
             ct.ThrowIfCancellationRequested();
             if (Pending(CreateSteps.Install))
             {
-                if (!r.LinuxSilent) journal.SkipStep(op, CreateSteps.Install, "Not needed");
+                if (r.AutoDeploy) await journal.RunStepAsync(op, CreateSteps.Install, () =>
+                    StartWindowsAsync(vmId, snapshot.Host, r, Sub(report, CreateSteps.Install), ct)).ConfigureAwait(false);
+                else if (!r.LinuxSilent) journal.SkipStep(op, CreateSteps.Install, "Not needed");
                 else await journal.RunStepAsync(op, CreateSteps.Install, async () =>
                 {
                     await InstallLinuxAsync(vmId, snapshot.Host, mediaFolder, Sub(report, CreateSteps.Install), ct).ConfigureAwait(false);
@@ -336,7 +339,9 @@ public sealed class VmOperations(
             ct.ThrowIfCancellationRequested();
             if (Pending(CreateSteps.GpuSetup))
             {
-                if (!r.LinuxSilent) journal.SkipStep(op, CreateSteps.GpuSetup, "Not needed");
+                if (r.AutoDeploy && gpu is not null) await journal.RunStepAsync(op, CreateSteps.GpuSetup, () =>
+                    CheckWindowsGpuAsync(vmId, gpu, r, Sub(report, CreateSteps.GpuSetup), ct)).ConfigureAwait(false);
+                else if (!r.LinuxSilent) journal.SkipStep(op, CreateSteps.GpuSetup, "Not needed");
                 else await journal.RunStepAsync(op, CreateSteps.GpuSetup, () =>
                     SetUpLinuxGpuAsync(vmId, snapshot.Host, gpu, r, Sub(report, CreateSteps.GpuSetup), ct)).ConfigureAwait(false);
             }
@@ -390,6 +395,106 @@ public sealed class VmOperations(
     }
 
     private static readonly TimeSpan LinuxInstallTimeout = TimeSpan.FromHours(3);
+
+    private static readonly TimeSpan WindowsFirstStartTimeout = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan WindowsGpuTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan GuestPollInterval = TimeSpan.FromSeconds(15);
+    /// <summary>A PowerShell Direct connection to a guest that's still starting has no timeout of its own.</summary>
+    private static readonly TimeSpan GuestAttemptTimeout = TimeSpan.FromMinutes(3);
+
+    /// <summary>
+    /// Starts a Windows VM the app deployed and waits for its first start to finish, which restarts the guest along the way. It
+    /// can't log in until the answer file has made the account, so failed attempts are expected. Not finishing doesn't undo the
+    /// VM: the person can see what it's waiting for and answer it.
+    /// </summary>
+    private async Task StartWindowsAsync(Guid vmId, HostInfo host, CreateVmRequest r, IProgress<ScriptProgress> progress, CancellationToken ct)
+    {
+        var vm = await vms.GetVmAsync(vmId, host, readGuest: false, ct).ConfigureAwait(false);
+        if (vm.IsOff) await vms.SetPowerAsync(vmId, PowerAction.Start, ct: ct).ConfigureAwait(false);
+        if (r.AdminPassword is null)
+        {
+            _gpuSetupProblems[vmId] = "The app was restarted during Windows's first start, so it no longer has the password. Use Verify GPU on the virtual machine's page once Windows is up.";
+            return;
+        }
+
+        var credential = new GuestCredential(r.AdminName!, r.AdminPassword);
+        var started = DateTimeOffset.UtcNow;
+        string? lastError = null;
+        while (true)
+        {
+            progress.Report(new ScriptProgress(0, $"Windows is finishing its first start. {(int)(DateTimeOffset.UtcNow - started).TotalMinutes} min so far."));
+            try
+            {
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(GuestAttemptTimeout);
+                if (await drivers.FirstStartFinishedAsync(vmId, credential, attempt.Token).ConfigureAwait(false))
+                {
+                    log.LogInformation("{Vm} finished its first start in {Minutes} min", r.Name, (int)(DateTimeOffset.UtcNow - started).TotalMinutes);
+                    return;
+                }
+                lastError = null;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                lastError = ex.Message;
+                log.LogDebug("{Vm} isn't ready yet: {Error}", r.Name, ex.Message);
+            }
+
+            if ((await vms.GetVmAsync(vmId, host, readGuest: false, ct).ConfigureAwait(false)).IsOff)
+            {
+                _gpuSetupProblems[vmId] = "It turned off during Windows's first start. Start it and connect to see why.";
+                return;
+            }
+            if (DateTimeOffset.UtcNow - started > WindowsFirstStartTimeout)
+            {
+                log.LogWarning("{Vm} didn't finish its first start: {Error}", r.Name, lastError ?? "still in progress");
+                _gpuSetupProblems[vmId] = $"Windows hasn't finished its first start after {WindowsFirstStartTimeout.TotalMinutes:0} minutes. Connect to see what it's waiting for.";
+                return;
+            }
+            await Task.Delay(GuestPollInterval, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Checks the GPU in a Windows VM that has finished its first start. Windows may still be installing the device just after
+    /// that, so it gets a few minutes, and the last answer is what's reported.
+    /// </summary>
+    private async Task CheckWindowsGpuAsync(Guid vmId, PartitionableGpu gpu, CreateVmRequest r, IProgress<ScriptProgress> progress, CancellationToken ct)
+    {
+        if (_gpuSetupProblems.ContainsKey(vmId)) return;
+        if (r.AdminPassword is null)
+        {
+            _gpuSetupProblems[vmId] = "The app was restarted before it checked the GPU, so it no longer has the password. Use Verify GPU on the virtual machine's page.";
+            return;
+        }
+        var credential = new GuestCredential(r.AdminName!, r.AdminPassword);
+        var until = DateTimeOffset.UtcNow + WindowsGpuTimeout;
+        while (true)
+        {
+            progress.Report(new ScriptProgress(0, $"Checking {gpu.FriendlyName} in Windows"));
+            string problem;
+            try
+            {
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(GuestAttemptTimeout);
+                var result = await drivers.VerifyAsync(vmId, gpu, credential, attempt.Token).ConfigureAwait(false);
+                if (result.State == GuestGpuState.Working) return;
+                problem = result.Message;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                problem = ex.Message;
+            }
+
+            if (DateTimeOffset.UtcNow > until)
+            {
+                log.LogWarning("The GPU check in {Vm} failed: {Problem}", r.Name, problem);
+                _gpuSetupProblems[vmId] = problem;
+                return;
+            }
+            await Task.Delay(GuestPollInterval, ct).ConfigureAwait(false);
+        }
+    }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, string> _gpuSetupProblems = new();
 

@@ -179,6 +179,25 @@ public class UnattendTests
     }
 
     [Fact]
+    public void Product_key_goes_in_the_specialize_pass_only_when_there_is_one()
+    {
+        Assert.Empty(Build().Descendants(U + "ProductKey"));
+        var doc = XDocument.Parse(UnattendBuilder.Build(new UnattendOptions("gamer", "p", "JulianPC", "en-US", "en-US", "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE")));
+        var key = doc.Descendants(U + "ProductKey").Single();
+        Assert.Equal("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", key.Value);
+        Assert.Equal("specialize", (string?)key.Ancestors(U + "settings").Single().Attribute("pass"));
+        Assert.Equal("Microsoft-Windows-Shell-Setup", (string?)key.Parent!.Attribute("name"));
+    }
+
+    [Theory]
+    [InlineData(" aaaaa-bbbbb-ccccc-ddddd-11111 ", "AAAAA-BBBBB-CCCCC-DDDDD-11111")]
+    [InlineData("AAAAA-BBBBB-CCCCC-DDDDD", null)]
+    [InlineData("AAAAABBBBBCCCCCDDDDDEEEEE", null)]
+    [InlineData("<AAA-BBBBB-CCCCC-DDDDD-EEEEE", null)]
+    public void Product_key_form_is_checked(string key, string? expected) =>
+        Assert.Equal(expected, UnattendBuilder.NormalizeProductKey(key));
+
+    [Fact]
     public void Password_is_encoded_not_plain()
     {
         var doc = Build();

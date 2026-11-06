@@ -9,6 +9,7 @@
    mode "sync":   { vmId, credentialBlob, repoFolders: [{name, hostPath}], looseFiles: [path], manifestJson,
                     previousManifestJson?, cancelFile? }
    mode "verify": { vmId, credentialBlob, friendlyName }
+   mode "ready":  { vmId, credentialBlob }  Returns the guest's Windows Setup image state.
   credentialBlob = DPAPI (CurrentUser) protected JSON { userName, password }, decrypted here only.
   Repo folders are copied with Copy-Item -ToSession (new versions have new folder names, so nothing is
   locked). Loose files are staged to C:\ProgramData\GpuPvmManager\staging and then replaced; locked files
@@ -107,6 +108,14 @@ try {
         try {
             Send-Progress 5 'Connecting to the guest'
             $session = New-PSSession -VMId $vm.Id -Credential $cred
+
+            if ([string]$A.mode -eq 'ready') {
+                $state = Invoke-Command -Session $session -ScriptBlock {
+                    (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State' -ErrorAction SilentlyContinue).ImageState
+                }
+                $script:Result = [ordered]@{ imageState = [string]$state }
+                return
+            }
 
             if ([string]$A.mode -eq 'verify') {
                 $devices = Invoke-Command -Session $session -ScriptBlock {

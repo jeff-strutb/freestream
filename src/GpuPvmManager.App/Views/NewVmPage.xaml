@@ -304,6 +304,16 @@
                                             PlaceholderText="Confirm password" AutomationProperties.Name="Confirm password" />
                         </StackPanel>
                     </ui:CardControl>
+                    <ui:CardControl Style="{StaticResource Card}" Visibility="{Binding ShowProductKey, Converter={StaticResource BoolToVisibility}}">
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock Text="Product key (optional)" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="For editions that ask for one during setup, such as LTSC. It must be valid for the edition you chose, or Windows setup stops. Not stored." Style="{StaticResource Caption}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <ui:TextBox Text="{Binding ProductKey, UpdateSourceTrigger=PropertyChanged}" MinWidth="300"
+                                    PlaceholderText="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" AutomationProperties.Name="Product key" />
+                    </ui:CardControl>
                 </StackPanel>
 
                 <!-- 6. Graphics -->

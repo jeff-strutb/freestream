@@ -85,8 +85,8 @@ public partial class NewVmViewModel(
     [ObservableProperty] private string _staticGateway = "";
     [ObservableProperty] private string _staticDns = "";
     // 5. Operating system
-    public IReadOnlyList<string> GuestOsChoices { get; } = ["Windows 11", "Linux"];
-    [ObservableProperty] private string _selectedGuestOs = "Windows 11";
+    public IReadOnlyList<string> GuestOsChoices { get; } = ["Windows", "Linux"];
+    [ObservableProperty] private string _selectedGuestOs = "Windows";
     public bool IsLinux => SelectedGuestOs == "Linux";
     [ObservableProperty] private string _isoPath = "";
     [ObservableProperty] private bool _autoDeploy = true;
@@ -94,6 +94,7 @@ public partial class NewVmViewModel(
     [ObservableProperty] private string _adminName = "";
     [ObservableProperty] private string _adminPassword = "";
     [ObservableProperty] private string _adminPasswordConfirm = "";
+    [ObservableProperty] private string _productKey = "";
     [ObservableProperty] private bool _editionsLoading;
     [ObservableProperty] private LinuxChoice? _selectedLinux;
     [ObservableProperty] private bool _catalogLoading;
@@ -145,6 +146,7 @@ public partial class NewVmViewModel(
     private bool CanInstallSilently => SelectedLinux?.Image is not null || _isoCheck is null or { Install: OsInstall.Silent };
     public bool AutoDeployAvailable => NewDisk && CanInstallSilently;
     public bool ShowCredentials => AutoDeploy && AutoDeployAvailable;
+    public bool ShowProductKey => ShowCredentials && !IsLinux;
     public bool ShowStaticIpChoice => SelectedSwitch?.Name is not null;
     public bool ShowStaticIpFields => ShowStaticIpChoice && UseStaticIp;
     private StaticIp? ChosenStaticIp => ShowStaticIpFields && ShowCredentials
@@ -161,7 +163,7 @@ public partial class NewVmViewModel(
     public string AutoDeployTitle => IsLinux ? "Install Linux automatically" : "Install Windows automatically";
     public string AutoDeployCaption => IsLinux
         ? "No prompts: the virtual machine installs Linux and turns itself off when it's done. Off: the ISO is attached for a manual install."
-        : "No prompts: applies Windows to the new disk and copies the GPU driver before the first boot. Off: the ISO is attached for a manual install.";
+        : "No prompts: applies Windows to the new disk, copies the GPU driver, starts the virtual machine and checks the GPU. Off: the ISO is attached for a manual install.";
     public string AccountCaption => IsLinux
         ? "An administrator (sudo) account, created during the install."
         : "An offline local administrator account. No Microsoft account or internet is needed.";
@@ -290,7 +292,7 @@ public partial class NewVmViewModel(
                  {
                      nameof(StepHeader), nameof(StepTitle), nameof(IsInput), nameof(CanGoBack), nameof(IsLastStep), nameof(IsNotLastStep),
                      nameof(Step1), nameof(Step2), nameof(Step3), nameof(Step4), nameof(Step5), nameof(Step6), nameof(Step7),
-                     nameof(AutoDeployAvailable), nameof(ShowCredentials), nameof(ShowEditions), nameof(ShowDesktopChoice), nameof(ShowIsoPicker), nameof(ShowKeepIso), nameof(SecureBootAvailable), nameof(SecureBootCaption), nameof(ShowStaticIpChoice), nameof(ShowStaticIpFields),
+                     nameof(AutoDeployAvailable), nameof(ShowCredentials), nameof(ShowProductKey), nameof(ShowEditions), nameof(ShowDesktopChoice), nameof(ShowIsoPicker), nameof(ShowKeepIso), nameof(SecureBootAvailable), nameof(SecureBootCaption), nameof(ShowStaticIpChoice), nameof(ShowStaticIpFields),
                      nameof(AutoDeployTitle), nameof(AutoDeployCaption), nameof(AccountCaption), nameof(IsLinux), nameof(MaxProcessors), nameof(MaxMemoryGB),
                      nameof(ProcessorCaption), nameof(MemoryCaption), nameof(AllocationCaption), nameof(HasGpuSelected),
                  })
@@ -350,6 +352,8 @@ public partial class NewVmViewModel(
                     if (nameProblem is not null) hard.Add(nameProblem);
                     if (string.IsNullOrEmpty(AdminPassword)) hard.Add("Enter a password.");
                     else if (AdminPassword != AdminPasswordConfirm) hard.Add("The passwords don't match.");
+                    if (ShowProductKey && !string.IsNullOrWhiteSpace(ProductKey) && UnattendBuilder.NormalizeProductKey(ProductKey) is null)
+                        hard.Add("Enter the product key as five groups of five letters or digits, separated by hyphens.");
                 }
                 else if (ShowIsoPicker && !string.IsNullOrWhiteSpace(IsoPath) && !File.Exists(IsoPath))
                     hard.Add($"{IsoPath} doesn't exist.");
@@ -515,7 +519,7 @@ public partial class NewVmViewModel(
         if (ShowCredentials && IsLinux)
             L($"Install automatically: {linuxSource}, {(DesktopWanted ? "with a desktop" : "no desktop")}, administrator account {AdminName.Trim()}. The virtual machine starts now and turns off when it's done");
         else if (ShowCredentials)
-            L($"Install automatically: {SelectedEdition?.Display} from {Path.GetFileName(IsoPath)}, offline local account {AdminName.Trim()}; device encryption prevented");
+            L($"Install automatically: {SelectedEdition?.Display} from {Path.GetFileName(IsoPath)}, offline local account {AdminName.Trim()}; device encryption prevented, {(string.IsNullOrWhiteSpace(ProductKey) ? "no product key" : "product key entered")}. The virtual machine starts now and stays on");
         else if (IsLinux && SelectedLinux?.Image is not null)
             L($"Operating system: install manually from {linuxSource} (DVD first in boot order)");
         else
@@ -532,7 +536,7 @@ public partial class NewVmViewModel(
                     ? "Drivers: set up automatically after Linux installs: the app builds dxgkrnl and copies the host driver over SSH"
                     : "Drivers: after Linux is installed, Set Up GPU in Linux on the virtual machine's page builds dxgkrnl and copies the host driver over SSH"
                 : ShowCredentials
-                    ? "Host GPU driver copied offline before Windows first starts (R11)"
+                    ? "Host GPU driver copied offline before Windows first starts (R11), then checked in Windows"
                     : "Drivers: copy them after Windows is installed and the virtual machine is shut down (R11)");
             if (_snap?.Host is { IsServerSku: true, PolicyCompliant: false })
                 L("Windows Server device-assignment policy will be fixed after you confirm; this restarts the Hyper-V Virtual Machine Management service (R1)");
@@ -570,6 +574,7 @@ public partial class NewVmViewModel(
             Locale = CultureInfo.CurrentCulture.Name,
             AdminName = AdminName.Trim(),
             AdminPassword = AdminPassword,
+            ProductKey = ShowProductKey ? UnattendBuilder.NormalizeProductKey(ProductKey) : null,
             GpuInstancePath = SelectedGpu?.InstancePath,
             GpuPercent = (int)Math.Round(AllocationPercent),
         };
@@ -579,8 +584,9 @@ public partial class NewVmViewModel(
         _failure = null;
         var progress = Ui.Progress<OperationProgress>(_ui, p =>
         {
-            ProgressIndeterminate = false;
-            IsInstalling = request.LinuxSilent && p.StepName is VmOperations.CreateSteps.Install or VmOperations.CreateSteps.GpuSetup;
+            IsInstalling = (request.LinuxSilent || request.AutoDeploy) && p.StepName is VmOperations.CreateSteps.Install or VmOperations.CreateSteps.GpuSetup;
+            // Windows's first start reports no progress of its own.
+            ProgressIndeterminate = IsInstalling && request.AutoDeploy;
             // The install is most of the wait, so the bar shows it alone rather than one step's slice.
             ProgressValue = IsInstalling ? p.Percent : (p.StepNumber - 1 + p.Percent / 100.0) / p.StepCount * 100;
             StepText = $"Step {p.StepNumber} of {p.StepCount}: {p.Text}";
@@ -592,9 +598,10 @@ public partial class NewVmViewModel(
             CreatedVmId = await ops.CreateAsync(request, _snap, ConfirmPolicyFixAsync, progress);
             ProgressValue = 100;
             var gpuProblem = ops.GpuSetupProblem(CreatedVmId);
-            StepText = gpuProblem is null ? $"{request.Name} is ready." : $"{request.Name} is installed, but its GPU wasn't set up: {gpuProblem}";
+            ProgressIndeterminate = false;
+            StepText = gpuProblem is null ? $"{request.Name} is ready." : $"{request.Name} is installed, but needs attention: {gpuProblem}";
             IsFinished = true;
-            shell.ReportCreate(new CreateStatus(request.Name, CreatePhase.Succeeded, gpuProblem is null ? "" : $"Its GPU wasn't set up: {gpuProblem}", 100, CreatedVmId));
+            shell.ReportCreate(new CreateStatus(request.Name, CreatePhase.Succeeded, gpuProblem is null ? "" : $"It needs attention: {gpuProblem}", 100, CreatedVmId));
         }
         catch (OperationFailedException ex)
         {
@@ -614,6 +621,7 @@ public partial class NewVmViewModel(
             // Windows: the password exists only in the answer file. Linux: only its hash, on the seed disc.
             AdminPassword = "";
             AdminPasswordConfirm = "";
+            ProductKey = "";
             IsRunning = false;
             IsInstalling = false;
         }

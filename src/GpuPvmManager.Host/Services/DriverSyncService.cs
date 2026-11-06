@@ -86,6 +86,21 @@ public sealed class DriverSyncService(PowerShellRunner runner, ManifestStore man
         manifests.DeleteMirror(vmId);
     }
 
+    /// <summary>
+    /// Whether Windows has finished its first start, over PowerShell Direct. Microsoft documents IMAGE_STATE_COMPLETE as the
+    /// specialize and oobeSystem passes having finished. Throws until the guest accepts the account.
+    /// </summary>
+    public async Task<bool> FirstStartFinishedAsync(Guid vmId, GuestCredential credential, CancellationToken ct = default)
+    {
+        var r = await runner.RunAsync<GuestSetupDto>(ScriptNames.SyncGpuDriverDirect, new
+        {
+            mode = "ready",
+            vmId = vmId.ToString(),
+            credentialBlob = credentials.ProtectForScript(credential),
+        }, ScriptAccess.Read, ct: ct).ConfigureAwait(false);
+        return r.ImageState == "IMAGE_STATE_COMPLETE";
+    }
+
     /// <summary>In-guest check over PowerShell Direct: adapter OK and driver version equals the host's.</summary>
     public async Task<GuestVerification> VerifyAsync(Guid vmId, PartitionableGpu gpu, GuestCredential credential, CancellationToken ct = default)
     {

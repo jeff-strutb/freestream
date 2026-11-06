@@ -1,3 +1,7 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
 namespace GpuPvmManager.Core.Deploy;
 
 public enum OsKind { Windows, Linux }
@@ -18,6 +22,7 @@ public sealed record SavedOs(string Id, string Name, OsKind Kind, string Path, b
 public static class OsIdentifier
 {
     private const string UefiLoader = "EFI/BOOT/BOOTX64.EFI";
+    private const int MinWindowsMajor = 10;
 
     public static OsCheck Check(IsoImage iso)
     {
@@ -28,6 +33,8 @@ public static class OsIdentifier
         var name = linux?.Name ?? (string.IsNullOrEmpty(iso.VolumeId) ? "Windows" : iso.VolumeId);
         var unsigned = iso.ReadAllBytes(UefiLoader) is { } loader && !IsSigned(loader);
 
+        if (windows && WindowsMajorVersion(iso) is < MinWindowsMajor)
+            return new OsCheck(kind, name, OsInstall.Unusable, "This is older than Windows 10, which can't use a partitioned GPU, so the app can't install it.");
         if (!bootable)
             return new OsCheck(kind, name, OsInstall.Unusable, "This ISO has no UEFI boot files, so a Generation 2 virtual machine can't start it.");
         if (windows)
@@ -39,6 +46,32 @@ public static class OsIdentifier
         return linux.CanInstallSilently
             ? new OsCheck(kind, name, OsInstall.Silent, "", unsigned)
             : new OsCheck(kind, name, OsInstall.Manual, linux.Reason, unsigned);
+    }
+
+    /// <summary>
+    /// The Windows major version in the ISO's image file, from the XML every WIM and ESD keeps uncompressed: 6 for Windows 7, 8
+    /// and 8.1, 10 for Windows 10 and 11. Null when it can't be read, which isn't evidence that the ISO is too old.
+    /// </summary>
+    private static int? WindowsMajorVersion(IsoImage iso)
+    {
+        const int headerSize = 208, xmlSizeAt = 72, xmlOffsetAt = 80, largestXml = 16 * 1024 * 1024;
+        if ((iso.Find("sources/install.wim") ?? iso.Find("sources/install.esd")) is not { Size: >= headerSize } image) return null;
+        try
+        {
+            var header = iso.ReadRange(image, 0, headerSize);
+            if (Encoding.ASCII.GetString(header, 0, 5) != "MSWIM") return null;
+            // The top byte of the size field holds flags.
+            var size = BitConverter.ToInt64(header, xmlSizeAt) & 0x00FF_FFFF_FFFF_FFFF;
+            var offset = BitConverter.ToInt64(header, xmlOffsetAt);
+            if (size is <= 0 or > largestXml || offset < headerSize || offset + size > image.Size) return null;
+            var xml = Encoding.Unicode.GetString(iso.ReadRange(image, offset, (int)size));
+            var major = Regex.Match(xml, "<MAJOR>([0-9]{1,5})</MAJOR>");
+            return major.Success ? int.Parse(major.Groups[1].Value, CultureInfo.InvariantCulture) : null;
+        }
+        catch (Exception ex) when (ex is EndOfStreamException or IOException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Whether a PE file carries an Authenticode signature: its security directory has a size.</summary>

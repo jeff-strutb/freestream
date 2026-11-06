@@ -2,7 +2,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-  Lists the editions in a Windows 11 ISO (install.wim or install.esd).
+  Lists the editions in a Windows ISO (install.wim or install.esd).
 .DESCRIPTION
   Args: { "isoPath": "D:\\iso\\Win11.iso" }
 #>

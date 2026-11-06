@@ -209,7 +209,18 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
 - [ ] The dependency list on Debian and other Ubuntu releases. If their Mesa needs something else, configure names it.
 - [ ] Debian end to end: its silent install, dxgkrnl and the Vulkan build. If it can't build them, it comes out too.
 - [ ] Guest diagnostics, both the automatic and the on-demand path. Compiled, not run.
-- [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy.
+- [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy. New VM now starts the VM, waits over
+  PowerShell Direct for `IMAGE_STATE_COMPLETE` (Microsoft's documented state for specialize and oobeSystem having finished),
+  then checks the adapter and driver version. A first start that doesn't finish within 30 minutes, or a GPU that isn't working
+  after 5 more, doesn't undo the VM: it stays on and the app says why. Compiled, not run. The ISO check now reads UDF, because
+  Microsoft's ISOs show only a notice in ISO 9660: a real one (Windows 11 IoT Enterprise LTSC 2024) was called Linux and manual.
+  New VM takes an optional product key for editions that ask for one, such as LTSC (Jeff, 2026-11-05). It goes in the answer
+  file's specialize pass, the only pass Microsoft allows, and isn't journaled. Its form is checked; an invalid key stops Setup.
+- [ ] Windows 10 guests. New VM no longer says Windows 11 only, but nothing has run. Secondary sources list Windows 10 as a GPU-P
+  guest, and community projects warn that a guest on a different Windows version from the host can crash, so Windows 11 goes
+  first. Windows 7 can't be supported: no Generation 2 boot, PowerShell Direct or GPU-P driver model. New VM and Add ISO... refuse
+  anything older than Windows 10 (Jeff, 2026-11-06), going by the version in the ISO's image file; that takes in 8 and 8.1, which
+  can't partition a GPU either. An image whose version can't be read isn't refused. Compiled, not run on a real ISO.
 - [x] Ubuntu Desktop ISO with a static IP, through New VM (Jeff's own use, reported 2026-11-05).
 - [ ] Ubuntu's journal stream over COM1 with Secure Boot on. If nothing arrives, the app falls back to the disk figure.
 - [ ] Static IP on Debian and Windows.

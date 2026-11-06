@@ -6,12 +6,14 @@ namespace GpuPvmManager.Core.Deploy;
 /// <param name="ComputerName">Guest computer name; sanitized to a valid NetBIOS name.</param>
 /// <param name="UiLanguage">Image default language, e.g. en-US.</param>
 /// <param name="Locale">Host culture for system/user locale and input, e.g. en-US.</param>
+/// <param name="ProductKey">For editions that ask for one during setup, such as LTSC; null for the rest.</param>
 public sealed record UnattendOptions(
     string AdminName,
     string AdminPassword,
     string ComputerName,
     string UiLanguage,
-    string Locale);
+    string Locale,
+    string? ProductKey = null);
 
 /// <summary>
 /// Builds Panther\unattend.xml for automatic deploy: creates the local administrator, skips OOBE network
@@ -69,7 +71,9 @@ public static class UnattendBuilder
                             RunSync(1, PreventDeviceEncryptionCommand),
                             RunSync(2, BypassNroCommand))),
                     Component("Microsoft-Windows-Shell-Setup",
-                        new XElement(U + "ComputerName", SanitizeComputerName(o.ComputerName)))),
+                        new XElement(U + "ComputerName", SanitizeComputerName(o.ComputerName)),
+                        // Microsoft allows it only in this pass.
+                        o.ProductKey is null ? null : new XElement(U + "ProductKey", o.ProductKey))),
                 new XElement(U + "settings", new XAttribute("pass", "oobeSystem"),
                     Component("Microsoft-Windows-International-Core",
                         new XElement(U + "InputLocale", o.Locale),
@@ -103,6 +107,16 @@ public static class UnattendBuilder
     public static string EncodePassword(string password, string elementName) =>
         Convert.ToBase64String(Encoding.Unicode.GetBytes(password + elementName));
 
+    /// <summary>
+    /// A product key in the form Windows takes (five groups of five), in capitals; null if it isn't one. Only the form can be
+    /// checked here, and an invalid key in the answer file stops Windows Setup.
+    /// </summary>
+    public static string? NormalizeProductKey(string key)
+    {
+        var k = key.Trim().ToUpperInvariant();
+        return System.Text.RegularExpressions.Regex.IsMatch(k, "^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$") ? k : null;
+    }
+
     /// <summary>NetBIOS-safe: letters, digits and hyphens, at most 15 characters, not all digits.</summary>
     public static string SanitizeComputerName(string name)
     {
@@ -112,7 +126,7 @@ public static class UnattendBuilder
         return s.Length > 15 ? s[..15] : s;
     }
 
-    private static XElement Component(string name, params object[] content) =>
+    private static XElement Component(string name, params object?[] content) =>
         new(U + "component",
             new XAttribute("name", name),
             new XAttribute("processorArchitecture", "amd64"),

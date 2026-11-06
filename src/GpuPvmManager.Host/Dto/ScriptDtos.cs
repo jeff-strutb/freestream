@@ -80,6 +80,8 @@ public sealed record GuestDeviceDto(string FriendlyName, string InstanceId, stri
 
 public sealed record VerifyDto(GuestDeviceDto[] Devices);
 
+public sealed record GuestSetupDto(string ImageState);
+
 public sealed record EventDto(string LogName, int Id, int Level, DateTimeOffset TimeCreated, string Message);
 
 public sealed record EventsDto(EventDto[] Events);
