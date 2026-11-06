@@ -182,11 +182,12 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
 - [x] The GPU desktop on Debian 13.7 through New VM (2026-11-05, read in the guest): dxgkrnl 6.6.y built on kernel 6.12 with
   three changes (`eventfd_signal`, `vmalloc.h`, the write lock), the Mesa 25.0.7 port built, gnome-shell under Mutter 48 on
   D3D12 with no libLLVM, hyperv_drm in use, vkcube on the 7900 XTX with nothing set. That run needed two answers by hand.
-- [ ] Debian's install with no prompts. `apt-cdrom` tries every drive and failed on the seed (`Found 0 package indexes`), and
+- [x] Debian's install with no prompts, through New VM to a GPU desktop with no intervention (2026-11-05, reported from the
+  run; the guest wasn't read afterwards). `apt-cdrom` tries every drive and failed on the seed (`Found 0 package indexes`), and
   keyboard-configuration asked for a layout at critical priority: the installer's keyboard step never made
   /etc/default/keyboard, so console-setup's base-installer hook stopped at copying it (`can't stat`), before it marks the
   questions as seen. The preseed now makes that file and removes the seed drive before the base system goes in, and marks the
-  apt-cdrom error as answered. Worked out from the installer log and Debian's sources; compiled, not run. A Mesa with no patch
+  apt-cdrom error as answered. A Mesa with no patch
   stops at the desktop step, the desktop stays on the CPU, and setup says so.
 - [ ] Dozen registered system-wide in /etc/vulkan/icd.d, so desktop-launched Vulkan programs get the GPU with no `gpu-run`.
   By hand on that guest, across a reboot: Dozen lists first, ahead of lavapipe, vkcube picks the 7900 XTX with nothing set,
