@@ -38,15 +38,17 @@ public partial class MainWindow : FluentWindow
     {
         _create = s;
         var running = s.Phase == CreatePhase.Running;
+        // A created VM with something to say has a problem to look at.
+        var attention = s.Phase == CreatePhase.Succeeded && !string.IsNullOrEmpty(s.Text);
         CreateBar.Severity = s.Phase switch
         {
-            CreatePhase.Succeeded => InfoBarSeverity.Success,
+            CreatePhase.Succeeded => attention ? InfoBarSeverity.Warning : InfoBarSeverity.Success,
             CreatePhase.Failed => InfoBarSeverity.Error,
             _ => InfoBarSeverity.Informational,
         };
         CreateBar.Title = s.Phase switch
         {
-            CreatePhase.Succeeded => $"{s.Name} is ready",
+            CreatePhase.Succeeded => attention ? $"{s.Name} needs attention" : $"{s.Name} is ready",
             CreatePhase.Failed => $"{s.Name} wasn't created",
             _ => $"Creating {s.Name}",
         };

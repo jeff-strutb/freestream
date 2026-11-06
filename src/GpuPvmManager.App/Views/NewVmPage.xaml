@@ -372,7 +372,8 @@
                     <ui:Button Content="_Connect" Command="{Binding ConnectVmCommand}" Margin="0,0,0,8"
                                Visibility="{Binding IsInstalling, Converter={StaticResource BoolToVisibility}}" />
                     <StackPanel Orientation="Horizontal" Visibility="{Binding IsFinished, Converter={StaticResource BoolToVisibility}}">
-                        <ui:Button Content="S_tart" Command="{Binding StartVmCommand}" Appearance="Primary" Margin="0,0,8,0" />
+                        <ui:Button Content="S_tart" Command="{Binding StartVmCommand}" Appearance="Primary" Margin="0,0,8,0"
+                                   Visibility="{Binding ShowStart, Converter={StaticResource BoolToVisibility}}" />
                         <ui:Button Content="_Connect" Command="{Binding ConnectVmCommand}" Margin="0,0,8,0" />
                         <ui:Button Content="_Open Virtual Machine" Click="Open_Click" />
                     </StackPanel>

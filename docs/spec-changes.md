@@ -212,12 +212,19 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
 - [ ] Guest diagnostics, both the automatic and the on-demand path. Compiled, not run.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy. New VM now starts the VM, waits over
   PowerShell Direct for `IMAGE_STATE_COMPLETE` (Microsoft's documented state for specialize and oobeSystem having finished),
-  then checks the adapter and driver version. A first start that doesn't finish within 30 minutes, or a GPU that isn't working
+  then checks the adapter, the host driver recorded in the guest's manifest, and Direct3D through dxdiag. A first start that doesn't finish within 30 minutes, or a GPU that isn't working
   after 5 more, doesn't undo the VM: it stays on and the app says why. Compiled, not run. The ISO check now reads UDF, because
   Microsoft's ISOs show only a notice in ISO 9660: a real one (Windows 11 IoT Enterprise LTSC 2024) was called Linux and manual.
   New VM takes an optional product key for editions that ask for one, such as LTSC (Jeff, 2026-11-05). It goes in the answer
   file's specialize pass, the only pass Microsoft allows, and isn't journaled. Its form is checked; an invalid key stops Setup.
-- [ ] The ISO refusals against real ISOs. Compiled, not tried on one. The Ubuntu Desktop label comes from the
+- [ ] Windows 11 IoT Enterprise LTSC 2024 through New VM on a 7900 XTX (2026-11-06, read in the guest). The ISO was accepted,
+  Windows finished its first start and the app logged in. The adapter runs `vrd.inf` (service VirtualRender, provider Microsoft,
+  version 10.0.26100.1150, which is Windows's, as Microsoft documents for GPU paravirtualization), so comparing it with the host's
+  32.0.32015.2008 could never pass; the manifest holds the host's. dxdiag shows the GPU with HARDWARE_TYPE_GPU, feature level
+  12_2 and H.264, HEVC and AV1 encode. That run's check was wrong, so the corrected check is compiled, not run, including dxdiag
+  over PowerShell Direct. A dxdiag it can't read counts as unchecked, not failed, and the "none" result hasn't been seen on a
+  real guest. Not yet known from this run: Task Manager's GPU graph, static IP, and whether the install asked for anything.
+- [ ] The ISO refusals against real ISOs. A real Windows 11 LTSC ISO is accepted; no refusal has been tried on one. The Ubuntu Desktop label comes from the
   format on Ubuntu's discs, not from reading a real 26.04 disc; if it differs, stock Ubuntu Desktop is refused.
 - [x] Ubuntu Desktop ISO with a static IP, through New VM (Jeff's own use, reported 2026-11-05).
 - [ ] Ubuntu's journal stream over COM1 with Secure Boot on. If nothing arrives, the app falls back to the disk figure.

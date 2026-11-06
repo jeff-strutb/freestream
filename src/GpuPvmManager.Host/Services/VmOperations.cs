@@ -478,7 +478,11 @@ public sealed class VmOperations(
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attempt.CancelAfter(GuestAttemptTimeout);
                 var result = await drivers.VerifyAsync(vmId, gpu, credential, attempt.Token).ConfigureAwait(false);
-                if (result.State == GuestGpuState.Working) return;
+                if (result.State == GuestGpuState.Working)
+                {
+                    log.LogInformation("{Vm}: {Result}", r.Name, result.Message);
+                    return;
+                }
                 problem = result.Message;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)

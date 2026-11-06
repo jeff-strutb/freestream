@@ -78,7 +78,9 @@ public sealed record DirectSyncDto(int CopiedRepoFolders, int CopiedLooseFiles, 
 
 public sealed record GuestDeviceDto(string FriendlyName, string InstanceId, string Status, int ProblemCode, string DriverVersion);
 
-public sealed record VerifyDto(GuestDeviceDto[] Devices);
+/// <param name="GuestDriverVersion">The host driver last copied into the guest, from its manifest; empty if there isn't one.</param>
+/// <param name="D3d">What dxdiag says of the GPU: hardware, none, or unknown when it gave no answer the app can read.</param>
+public sealed record VerifyDto(GuestDeviceDto[] Devices, string GuestDriverVersion, string D3d);
 
 public sealed record GuestSetupDto(string ImageState);
 

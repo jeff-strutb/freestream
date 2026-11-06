@@ -115,6 +115,7 @@ public partial class NewVmViewModel(
     [ObservableProperty] private string _stepText = "";
     [ObservableProperty] private Guid _createdVmId;
     [ObservableProperty] private bool _isInstalling;
+    [ObservableProperty] private bool _showStart = true;
 
     /// <summary>A run in progress, or a failure still to deal with: the page keeps it rather than a new form.</summary>
     public bool HasActiveRun => IsRunning || HasFailed;
@@ -600,8 +601,9 @@ public partial class NewVmViewModel(
             var gpuProblem = ops.GpuSetupProblem(CreatedVmId);
             ProgressIndeterminate = false;
             StepText = gpuProblem is null ? $"{request.Name} is ready." : $"{request.Name} is installed, but needs attention: {gpuProblem}";
+            ShowStart = await IsOffAsync(CreatedVmId);
             IsFinished = true;
-            shell.ReportCreate(new CreateStatus(request.Name, CreatePhase.Succeeded, gpuProblem is null ? "" : $"It needs attention: {gpuProblem}", 100, CreatedVmId));
+            shell.ReportCreate(new CreateStatus(request.Name, CreatePhase.Succeeded, gpuProblem ?? "", 100, CreatedVmId));
         }
         catch (OperationFailedException ex)
         {
@@ -624,6 +626,19 @@ public partial class NewVmViewModel(
             ProductKey = "";
             IsRunning = false;
             IsInstalling = false;
+        }
+    }
+
+    /// <summary>Whether the new VM is off, so Start has something to do. Not knowing leaves Start available.</summary>
+    private async Task<bool> IsOffAsync(Guid id)
+    {
+        try
+        {
+            return (await vms.GetVmAsync(id, _snap!.Host, readGuest: false)).IsOff;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return true;
         }
     }
 

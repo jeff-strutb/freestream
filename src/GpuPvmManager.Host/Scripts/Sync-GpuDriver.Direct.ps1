@@ -131,10 +131,40 @@ try {
                         }
                     })
                 }
+                # A partitioned GPU runs Microsoft's Virtual Render Driver, so the device's own driver version is Windows's. What
+                # came from the host is in the manifest, and dxdiag says whether Direct3D can use it.
+                $guest = Invoke-Command -Session $session -ArgumentList ([string]$A.friendlyName) -ScriptBlock {
+                    param($name)
+                    $version = ''
+                    $manifest = 'C:\Windows\System32\HostDriverStore\GpuPvmManager.json'
+                    if (Test-Path -LiteralPath $manifest) {
+                        try { $version = [string]([IO.File]::ReadAllText($manifest).TrimStart([char]0xFEFF) | ConvertFrom-Json).driverVersion } catch { }
+                    }
+                    $d3d = 'unknown'
+                    $report = Join-Path $env:TEMP 'gpupvm-dxdiag.txt'
+                    try {
+                        Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
+                        $p = Start-Process -FilePath "$env:SystemRoot\System32\dxdiag.exe" -ArgumentList "/t `"$report`"" -PassThru -ErrorAction Stop
+                        if (-not $p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+                        elseif (Test-Path -LiteralPath $report) {
+                            $sections = @([IO.File]::ReadAllText($report) -split 'Card name:')
+                            if ($sections.Count -gt 1) {
+                                $d3d = 'none'
+                                foreach ($s in ($sections | Select-Object -Skip 1)) {
+                                    if ($s.TrimStart().StartsWith($name, [StringComparison]::OrdinalIgnoreCase) -and $s -match 'Feature Levels:\s*1[12]_') { $d3d = 'hardware' }
+                                }
+                            }
+                        }
+                    } catch { }
+                    finally { Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue }
+                    [pscustomobject]@{ guestDriverVersion = $version; d3d = $d3d }
+                }
                 $script:Result = [ordered]@{
                     devices = [object[]]@($devices | ForEach-Object {
                         [ordered]@{ friendlyName = $_.friendlyName; instanceId = $_.instanceId; status = $_.status; problemCode = $_.problemCode; driverVersion = $_.driverVersion }
                     })
+                    guestDriverVersion = [string]$guest.guestDriverVersion
+                    d3d = [string]$guest.d3d
                 }
                 return
             }

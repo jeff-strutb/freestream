@@ -10,7 +10,7 @@ public sealed record GuestCredential(string UserName, string Password);
 
 public sealed record DriverSyncResult(DriverManifest Manifest, bool RestartRequired, int PendingRebootFiles);
 
-public enum GuestGpuState { Working, ProblemCode, VersionMismatch, NotFound }
+public enum GuestGpuState { Working, ProblemCode, VersionMismatch, NoDirect3D, NotFound }
 
 public sealed record GuestVerification(GuestGpuState State, string Message, GuestDeviceDto? Device);
 
@@ -101,7 +101,7 @@ public sealed class DriverSyncService(PowerShellRunner runner, ManifestStore man
         return r.ImageState == "IMAGE_STATE_COMPLETE";
     }
 
-    /// <summary>In-guest check over PowerShell Direct: adapter OK and driver version equals the host's.</summary>
+    /// <summary>In-guest check over PowerShell Direct: adapter OK, the host's current driver copied in, and Direct3D can use it.</summary>
     public async Task<GuestVerification> VerifyAsync(Guid vmId, PartitionableGpu gpu, GuestCredential credential, CancellationToken ct = default)
     {
         var r = await runner.RunAsync<VerifyDto>(ScriptNames.SyncGpuDriverDirect, new
@@ -111,18 +111,29 @@ public sealed class DriverSyncService(PowerShellRunner runner, ManifestStore man
             credentialBlob = credentials.ProtectForScript(credential),
             friendlyName = gpu.FriendlyName,
         }, ScriptAccess.Read, ct: ct).ConfigureAwait(false);
-        return Evaluate(r.Devices, gpu);
+        return Evaluate(r, gpu.FriendlyName, gpu.DriverVersion);
     }
 
-    public static GuestVerification Evaluate(IReadOnlyList<GuestDeviceDto> devices, PartitionableGpu gpu)
+    /// <summary>
+    /// The device's own driver version isn't compared: a partitioned GPU runs Microsoft's Virtual Render Driver, which carries
+    /// Windows's version. What came from the host is what the guest's manifest records.
+    /// </summary>
+    public static GuestVerification Evaluate(VerifyDto guest, string friendlyName, string hostDriver)
     {
-        var device = devices.FirstOrDefault(d => string.Equals(d.FriendlyName, gpu.FriendlyName, StringComparison.OrdinalIgnoreCase));
+        var device = guest.Devices.FirstOrDefault(d => string.Equals(d.FriendlyName, friendlyName, StringComparison.OrdinalIgnoreCase));
         if (device is null)
-            return new(GuestGpuState.NotFound, $"{gpu.FriendlyName} doesn't appear in the guest's Device Manager.", null);
+            return new(GuestGpuState.NotFound, $"{friendlyName} doesn't appear in the guest's Device Manager.", null);
         if (device.ProblemCode != 0 || !string.Equals(device.Status, "OK", StringComparison.OrdinalIgnoreCase))
-            return new(GuestGpuState.ProblemCode, $"{gpu.FriendlyName} reports problem code {device.ProblemCode} ({device.Status}).", device);
-        if (!string.Equals(device.DriverVersion, gpu.DriverVersion, StringComparison.OrdinalIgnoreCase))
-            return new(GuestGpuState.VersionMismatch, $"Guest driver {device.DriverVersion} doesn't match host driver {gpu.DriverVersion}.", device);
-        return new(GuestGpuState.Working, "GPU working", device);
+            return new(GuestGpuState.ProblemCode, $"{friendlyName} reports problem code {device.ProblemCode} ({device.Status}).", device);
+        if (string.IsNullOrEmpty(guest.GuestDriverVersion))
+            return new(GuestGpuState.VersionMismatch, $"The guest has no record of the host's GPU driver being copied in.", device);
+        if (!string.Equals(guest.GuestDriverVersion, hostDriver, StringComparison.OrdinalIgnoreCase))
+            return new(GuestGpuState.VersionMismatch, $"The guest has host driver {guest.GuestDriverVersion}, but the host now has {hostDriver}.", device);
+        return guest.D3d switch
+        {
+            "hardware" => new(GuestGpuState.Working, $"GPU working: {friendlyName} with host driver {hostDriver}.", device),
+            "none" => new(GuestGpuState.NoDirect3D, $"{friendlyName} is in the guest with host driver {hostDriver}, but Direct3D can't use it.", device),
+            _ => new(GuestGpuState.Working, $"{friendlyName} is in the guest with host driver {hostDriver}. The app couldn't check Direct3D.", device),
+        };
     }
 }

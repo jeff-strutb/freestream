@@ -521,7 +521,7 @@ public partial class VmDetailsViewModel(
         {
             var r = await drivers.VerifyAsync(vm.Id, gpu, cred);
             if (r.State == GuestGpuState.Working)
-                Notice = $"GPU working: {gpu.FriendlyName} with driver {r.Device!.DriverVersion}.";
+                Notice = r.Message;
             else
                 Error = new ErrorInfo(r.Message, "Sync drivers, then restart the virtual machine.", r.Device?.InstanceId ?? "", null, Wpf.Ui.Controls.InfoBarSeverity.Warning);
         });
