@@ -100,11 +100,16 @@ Open items that future work should be aware of. Fuller detail, with what has and
   manual re-sync or Fix) builds and installs the shim, and the same install command was run by hand on an AMD 7900 XTX
   guest where D3D12 video came up and a 1080p H.264 frame encoded. FreeStream's own New VM path installing it has not
   been executed end to end.
-- **Encode beyond H.264 is partly unverified.** Through the shim, H.264 encodes a real frame. HEVC Main encode is
-  reported unsupported by AMD's own config query on this GPU-P/WSL setup (a driver limit, not the shim). AV1's encoder
-  object creates but no AV1 frame has been emitted (a test-harness gap). Decode capability is reported and the decoder
-  object creates, but no frame has been decoded. Remote Codec's own codec negotiation lives in a separate repo and has
-  not been checked against this.
+- **H.264 is the only encode codec that works here; HEVC and AV1 do not.** Through the shim, H.264 encodes a real frame
+  end to end. HEVC Main is reported unsupported by AMD's own encoder config query, so its encoder can't be created. AV1
+  is advertised (coarse codec check and config query say supported) and `CreateVideoEncoder` succeeds, but
+  `CreateVideoEncoderHeap` fails with E_INVALIDARG at AV1 levels 4.0 and 4.2 — a heap descriptor identical in shape to
+  the H.264 one that works — so no AV1 frame can be encoded. The API that would report a driver-blessed level
+  (`VIDEO_ENCODER_SUPPORT1`, feature 47) returns E_INVALIDARG for both H.264 and AV1 on this runtime, so it isn't
+  available to resolve this. Both HEVC and AV1 are driver/runtime limits on this GPU-P/WSL stack, not the shim (encoder
+  and heap creation don't go through its converted path). **Remote Codec should use H.264 on these guests.** Decode
+  capability is reported and the decoder object creates, but no frame has been decoded. Remote Codec's own codec
+  negotiation lives in a separate repo and has not been checked against this.
 - **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
   command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
   (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is

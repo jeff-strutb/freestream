@@ -236,8 +236,12 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   the shim loaded that way rather than preloaded (no LD_PRELOAD), the probe and a 1080p H.264 IDR encode (11989 bytes, no
   errors) both passed. Still not done, and none of it the shim (EncodeFrame and the command list don't call it): HEVC Main
   encode is reported IsSupported=0 by the driver's config query, so its CreateVideoEncoder fails — an AMD limit on this
-  setup, and the earlier "HEVC encode: YES" was only the coarse VIDEO_ENCODER_CODEC check; the AV1 encoder object creates
-  but the test's encoder heap was rejected (E_INVALIDARG), so no AV1 frame came out; the H.264 P-frame's reconstructed-
+  setup, and the earlier "HEVC encode: YES" was only the coarse VIDEO_ENCODER_CODEC check; AV1 is advertised (coarse check
+  and CODEC_CONFIGURATION_SUPPORT both say supported) and CreateVideoEncoder succeeds, but CreateVideoEncoderHeap fails
+  E_INVALIDARG at AV1 levels 4.0 and 4.2 with a heap descriptor shaped exactly like the working H.264 one, so no AV1 frame
+  can be encoded; VIDEO_ENCODER_SUPPORT1 (feature 47, which would report a driver-suggested level) returns E_INVALIDARG for
+  both H.264 and AV1, so it isn't available here to resolve that — AV1, like HEVC, is a driver/runtime limit on this stack,
+  and of the three only H.264 encodes, so Remote Codec should use H.264 on these guests; the H.264 P-frame's reconstructed-
   picture command list is rejected at Close (E_INVALIDARG) with no message, as the guest has no d3d12SDKLayers to explain
   it; the driver's encode statistics read zero; and the adapter's protected session type comes back empty, which the
   runtime turns down for a default. Reconstructed pictures must be plain NV12 textures here; reference-only ones are refused.
