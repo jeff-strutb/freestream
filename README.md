@@ -5,7 +5,12 @@ rules R1–R12 automatically. The spec is the Nov 4, 2026 "GPU-P VM Manager — 
 
 What it does beyond the original spec is in `docs/spec-changes.md`: dedicated GPUs (DDA), host GPU driver
 updates handled by the app (following `AMD-Driver-on-Windows-Server-2025.md`, with the person turning Secure Boot
-off and on in the firmware), Linux guests over SSH, and Remote Codec–style walkthroughs.
+off and on in the firmware), Windows 11 and Linux guests created and set up with no prompts, and Remote Codec–style
+walkthroughs. A partitioned (GPU-P) Linux guest is taken all the way to a working desktop over SSH: dxgkrnl built for
+the guest kernel, the WSL D3D12 libraries and the host driver store copied in, a patched Mesa that renders the whole
+desktop (login screen included) on D3D12, Vulkan through Mesa's Dozen driver, and — on AMD — a shim
+(`src/GpuPvmManager.Core/Drivers/amdxc64-guid-shim.c`) that fixes two bugs in AMD's Linux driver so D3D12 video works:
+the video device and command queues come up and H.264 encodes. See **Known gaps** below for what is and isn't verified.
 
 The app downloads from amd.com, nvidia.com, github.com (Microsoft's WSL and WSL2-Linux-Kernel), 7-zip.org, and each Linux
 distribution's own servers (Ubuntu, Debian, Fedora, openSUSE). New virtual machines install Windows or Linux with no prompts.
@@ -78,3 +83,29 @@ Output is one JSON line `{ ok, data, error }` on stdout; progress lines `##progr
 `%ProgramData%\GpuPvmManager` (Administrators and SYSTEM only): `settings.json`, `journal.json`,
 `logs\` (Serilog, 14 days), `vms\<VMId>.json` (driver manifest mirrors), `scripts\<hash>.ps1`,
 `known-events.json` (optional override of the embedded known-event table).
+
+## Known gaps
+
+Open items that future work should be aware of. Fuller detail, with what has and hasn't been run, is in
+`docs/spec-changes.md`.
+
+- **NVIDIA GPU-P video is untested and unshimmed.** The AMD video shim is installed only when the guest's driver store
+  contains `amdxc64.so` (`LinuxGuestPlan.InstallAmdGuidShim`), so an NVIDIA GPU-P Linux guest gets no shim. Whether
+  NVIDIA's partitioned Linux driver exposes D3D12 video correctly, or hits a similar fault, has not been tested — no
+  NVIDIA guest was available. The root cause on AMD (a `GUID` whose first field is 8 bytes on Linux rather than 4, plus
+  `libamdenc64.so` not declaring its libstdc++ dependency) is specific to AMD's driver build; if NVIDIA turns out to need
+  a fix it would be a separate shim, keyed on a different library and possibly a different layout, not this one. The
+  NVIDIA code in `LinuxGuestService` is for *dedicated* GPUs (its `.run` installer), a different path from GPU-P.
+- **The AMD video shim is proven by hand, not yet through the app's own run.** Driver sync (New VM GPU setup, and a
+  manual re-sync or Fix) builds and installs the shim, and the same install command was run by hand on an AMD 7900 XTX
+  guest where D3D12 video came up and a 1080p H.264 frame encoded. FreeStream's own New VM path installing it has not
+  been executed end to end.
+- **Encode beyond H.264 is partly unverified.** Through the shim, H.264 encodes a real frame. HEVC Main encode is
+  reported unsupported by AMD's own config query on this GPU-P/WSL setup (a driver limit, not the shim). AV1's encoder
+  object creates but no AV1 frame has been emitted (a test-harness gap). Decode capability is reported and the decoder
+  object creates, but no frame has been decoded. Remote Codec's own codec negotiation lives in a separate repo and has
+  not been checked against this.
+- **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
+  command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
+  (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is
+  a deliberate behaviour change left for a decision.
