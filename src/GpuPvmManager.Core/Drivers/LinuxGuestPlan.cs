@@ -353,6 +353,33 @@ public static class LinuxGuestPlan
 
         """;
 
+    /// <summary>
+    /// AMD's Linux driver builds GUID with an 8-byte first field, so every D3D12 video request carrying one disagrees with
+    /// Microsoft's runtime about its layout and the runtime discards all video, encode included. Its libamdenc64.so also uses
+    /// the C++ runtime without listing it, so encode works only in programs that already load libstdc++. The shim in
+    /// amdxc64-guid-shim.c fixes both, between the runtime and the driver. Found on a 7900 XTX with 32.0.32015.2008, Ubuntu
+    /// 26.04 and WSL's runtime (2026-11-06): ID3D12VideoDevice, the video queues and H.264, HEVC and AV1 encode came up, and a
+    /// 1080p H.264 IDR frame encoded with no errors.
+    /// </summary>
+    public const string AmdGuidShimSource = "amdxc64-guid-shim.c";
+
+    public static byte[] AmdGuidShim() => MesaDesktopPatch(AmdGuidShimSource);
+
+    /// <summary>
+    /// Puts the shim in front of each copy of AMD's driver, reading its source from /var/tmp/gpupvm. The real driver stays
+    /// beside it as amdxc64.real.so. A sync copies the host's amdxc64.so over the shim, so the marker tells a shim from a
+    /// driver and a driver is moved aside again. Other vendors' drivers aren't touched. A subshell, so its early exit when
+    /// there's no AMD driver ends only this step.
+    /// </summary>
+    public static string InstallAmdGuidShim(string staging) =>
+        "( set -e; " +
+        $"found=$(find {WslDriversDir} -name amdxc64.so -type f); [ -z \"$found\" ] && exit 0; " +
+        $"gcc -shared -fPIC -O2 -o {staging}/amdxc64-shim.so {staging}/{AmdGuidShimSource} -ldl; " +
+        "for f in $found; do d=${f%/*}; " +
+        "if ! grep -aq gpupvm-guid-shim \"$f\"; then mv -f \"$f\" \"$d/amdxc64.real.so\"; fi; " +
+        $"install -m 644 {staging}/amdxc64-shim.so \"$f\"; done; " +
+        $"rm -f {staging}/amdxc64-shim.so {staging}/{AmdGuidShimSource} )";
+
     /// <summary>A line of the desktop build's output as progress; the same stages as the Vulkan build.</summary>
     public static (int Percent, string Text)? DesktopBuildStep(string line) =>
         DznBuildStep(line) is { } s ? (s.Percent, s.Text.Replace("the Vulkan driver", "the desktop's GPU driver", StringComparison.Ordinal)) : null;

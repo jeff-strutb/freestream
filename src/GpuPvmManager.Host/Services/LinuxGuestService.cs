@@ -404,12 +404,14 @@ public sealed class LinuxGuestService(
         var removals = string.Join(" ", diff.RemovedRepoFolders.Where(r => !r.Contains('/') && r != "." && r != "..")
             .Select(r => $"'{LinuxGuestPlan.WslDriversDir}/{r}'"));
         Upload(s, $"{Staging}/GpuPvmManager.json", Encoding.UTF8.GetBytes(manifest.ToJson()));
+        Upload(s, $"{Staging}/{LinuxGuestPlan.AmdGuidShimSource}", LinuxGuestPlan.AmdGuidShim());
         progress.Report(new ScriptProgress(90, "Installing the driver files"));
         await SudoAsync(s,
             $"set -e; mkdir -p {LinuxGuestPlan.WslDriversDir}; " +
             (removals.Length > 0 ? $"rm -rf {removals}; " : "") +
             $"cp -r {Staging}/drivers/. {LinuxGuestPlan.WslDriversDir}/; cp {Staging}/GpuPvmManager.json {LinuxGuestPlan.WslDriversDir}/; " +
-            $"chmod -R a+rX {LinuxGuestPlan.WslDriversDir}; rm -rf {Staging}/drivers", ct).ConfigureAwait(false);
+            $"rm -rf {Staging}/drivers; {LinuxGuestPlan.InstallAmdGuidShim(Staging)}; " +
+            $"chmod -R a+rX {LinuxGuestPlan.WslDriversDir}", ct).ConfigureAwait(false);
         manifests.WriteMirror(vm.Id, manifest);
         return manifest;
     }

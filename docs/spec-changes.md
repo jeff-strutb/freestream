@@ -218,6 +218,23 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   haven't been reproduced.
 - [ ] Debian end to end: its silent install, dxgkrnl and the Vulkan build. If it can't build them, it comes out too.
 - [ ] Guest diagnostics, both the automatic and the on-demand path. Compiled, not run.
+- [ ] D3D12 video in a Linux guest on AMD. With 32.0.32015.2008 on a 7900 XTX, Ubuntu 26.04 and WSL's runtime (2026-11-06,
+  traced in the guest), ID3D12VideoDevice returned E_NOINTERFACE and every video queue E_INVALIDARG, because of two faults
+  in AMD's Linux driver. Its GUID has an 8-byte first field (24 bytes, 8-byte aligned), so the decode profiles it reports
+  read as unknown GUIDs, `libd3d12core.so` throws 0x887A0020 and discards all video, encode included; the requests it is
+  sent the other way fail with E_INVALIDARG and remove the device, and its 24-byte lists overrun the runtime's 16-byte
+  buffers, which fits the probe's heap-corruption crashes. Its `libamdenc64.so` uses the C++ runtime without listing it,
+  so in a program that hasn't loaded libstdc++ it doesn't load and the driver reports no encode. `Drivers/amdxc64-guid-shim.c`
+  sits in front of the driver: it converts the GUID-carrying requests (decode profiles, profile format count, formats,
+  support, conversion, histogram, heap size, protected resources, and the adapter's protected session types) and makes
+  libstdc++ global, and stops converting if the driver reports standard GUIDs. With it preloaded into one test process:
+  ID3D12VideoDevice 1 to 3, the decode, process and encode queues, H.264, HEVC and AV1 encode support, decode support,
+  a decoder and its heap, and one 1080p H.264 IDR frame encoded on the GPU (11164 bytes, no errors, an IDR slice), with
+  the device not removed. Not done: the driver's encode statistics read zero; P-frames, HEVC and AV1 frames and any decode
+  haven't been run; the adapter's protected session type comes back empty from the driver, which the runtime turns down
+  and replaces with a default. Driver sync now builds the shim in the guest and puts it in place of each amdxc64.so, with
+  the driver kept as amdxc64.real.so. Compiled (2026-11-08), not run: that path, and the shim loaded that way rather than
+  preloaded, haven't run. The guest it was found on (192.168.1.25) doesn't have the shim installed.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy. New VM now starts the VM, waits over
   PowerShell Direct for `IMAGE_STATE_COMPLETE` (Microsoft's documented state for specialize and oobeSystem having finished),
   then checks the adapter, the host driver recorded in the guest's manifest, and Direct3D through dxdiag. A first start that doesn't finish within 30 minutes, or a GPU that isn't working
