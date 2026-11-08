@@ -241,7 +241,11 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   E_INVALIDARG at AV1 levels 4.0 and 4.2 with a heap descriptor shaped exactly like the working H.264 one, so no AV1 frame
   can be encoded; VIDEO_ENCODER_SUPPORT1 (feature 47, which would report a driver-suggested level) returns E_INVALIDARG for
   both H.264 and AV1, so it isn't available here to resolve that — AV1, like HEVC, is a driver/runtime limit on this stack,
-  and of the three only H.264 encodes, so Remote Codec should use H.264 on these guests; the H.264 P-frame's reconstructed-
+  and of the three only H.264 encodes, so Remote Codec should use H.264 on these guests. The shim does not mask the broken
+  codecs: it only fixes the GUID layout and passes every other capability query through, so AMD's AV1 encode advertisement
+  still reaches the runtime and a client that selects by advertised capability could try AV1 and fail at the heap. Making
+  the shim suppress AV1 would turn it from a translator into a codec filter and needs a guest to find the exact capability
+  field without also hiding H.264, so it is left unmade for now and clients must pick H.264. The H.264 P-frame's reconstructed-
   picture command list is rejected at Close (E_INVALIDARG) with no message, as the guest has no d3d12SDKLayers to explain
   it; the driver's encode statistics read zero; and the adapter's protected session type comes back empty, which the
   runtime turns down for a default. Reconstructed pictures must be plain NV12 textures here; reference-only ones are refused.

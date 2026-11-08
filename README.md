@@ -110,6 +110,16 @@ Open items that future work should be aware of. Fuller detail, with what has and
   and heap creation don't go through its converted path). **Remote Codec should use H.264 on these guests.** Decode
   capability is reported and the decoder object creates, but no frame has been decoded. Remote Codec's own codec
   negotiation lives in a separate repo and has not been checked against this.
+- **The shim does not suppress the broken codecs, so a client can still try AV1 and fail.** FreeStream has no code that
+  "enables" a codec: the shim (`amdxc64-guid-shim.c`) only translates the driver's GUID layout and passes every other
+  capability query through untouched, so whatever AMD's driver advertises — including AV1 encode — reaches the runtime
+  and any client. A client that auto-selects by advertised capability (rather than by what actually encodes) could pick
+  AV1, create the encoder, and only fail at `CreateVideoEncoderHeap`. HEVC is safer because the driver's own config query
+  already reports it unsupported. Making FreeStream actively prevent AV1 would mean turning the shim into a codec filter
+  that masks AV1 encode out of the capability reports — a change not yet made: it is an architectural step (the shim stops
+  being a faithful translator) and needs a guest to identify the exact capability field and confirm it does not also
+  suppress H.264, so it should be implemented and verified on hardware, not blind. For now the guidance stands: clients
+  (Remote Codec) must select H.264 themselves.
 - **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
   command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
   (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is
