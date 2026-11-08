@@ -10,7 +10,7 @@ walkthroughs. A partitioned (GPU-P) Linux guest is taken all the way to a workin
 the guest kernel, the WSL D3D12 libraries and the host driver store copied in, a patched Mesa that renders the whole
 desktop (login screen included) on D3D12, Vulkan through Mesa's Dozen driver, and — on AMD — a shim
 (`src/GpuPvmManager.Core/Drivers/amdxc64-guid-shim.c`) that fixes two bugs in AMD's Linux driver so D3D12 video works:
-the video device and command queues come up and H.264 encodes. See **Known gaps** below for what is and isn't verified.
+the video device and command queues come up, and H.264 and AV1 encode. See **Known gaps** below for what is and isn't verified.
 
 The app downloads from amd.com, nvidia.com, github.com (Microsoft's WSL and WSL2-Linux-Kernel), 7-zip.org, and each Linux
 distribution's own servers (Ubuntu, Debian, Fedora, openSUSE). New virtual machines install Windows or Linux with no prompts.
@@ -100,26 +100,28 @@ Open items that future work should be aware of. Fuller detail, with what has and
   manual re-sync or Fix) builds and installs the shim, and the same install command was run by hand on an AMD 7900 XTX
   guest where D3D12 video came up and a 1080p H.264 frame encoded. FreeStream's own New VM path installing it has not
   been executed end to end.
-- **H.264 is the only encode codec that works here; HEVC and AV1 do not.** Through the shim, H.264 encodes a real frame
-  end to end. HEVC Main is reported unsupported by AMD's own encoder config query, so its encoder can't be created. AV1
-  is advertised (coarse codec check and config query say supported) and `CreateVideoEncoder` succeeds, but
-  `CreateVideoEncoderHeap` fails with E_INVALIDARG at AV1 levels 4.0 and 4.2 — a heap descriptor identical in shape to
-  the H.264 one that works — so no AV1 frame can be encoded. The API that would report a driver-blessed level
-  (`VIDEO_ENCODER_SUPPORT1`, feature 47) returns E_INVALIDARG for both H.264 and AV1 on this runtime, so it isn't
-  available to resolve this. Both HEVC and AV1 are driver/runtime limits on this GPU-P/WSL stack, not the shim (encoder
-  and heap creation don't go through its converted path). **Remote Codec should use H.264 on these guests.** Decode
-  capability is reported and the decoder object creates, but no frame has been decoded. Remote Codec's own codec
-  negotiation lives in a separate repo and has not been checked against this.
-- **The shim does not suppress the broken codecs, so a client can still try AV1 and fail.** FreeStream has no code that
-  "enables" a codec: the shim (`amdxc64-guid-shim.c`) only translates the driver's GUID layout and passes every other
-  capability query through untouched, so whatever AMD's driver advertises — including AV1 encode — reaches the runtime
-  and any client. A client that auto-selects by advertised capability (rather than by what actually encodes) could pick
-  AV1, create the encoder, and only fail at `CreateVideoEncoderHeap`. HEVC is safer because the driver's own config query
-  already reports it unsupported. Making FreeStream actively prevent AV1 would mean turning the shim into a codec filter
-  that masks AV1 encode out of the capability reports — a change not yet made: it is an architectural step (the shim stops
-  being a faithful translator) and needs a guest to identify the exact capability field and confirm it does not also
-  suppress H.264, so it should be implemented and verified on hardware, not blind. For now the guidance stands: clients
-  (Remote Codec) must select H.264 themselves.
+- **H.264 and AV1 encode work; HEVC does not.** Through the shim, H.264 encodes a real frame, and AV1 encodes real key
+  frames and inter frames on the GPU (an inter frame of a shifted picture came out at 0.5% of the same picture as a key
+  frame, so prediction from the reference works). HEVC Main is reported unsupported by AMD's own encoder config query,
+  so its encoder can't be created — a driver limit on this GPU-P/WSL stack, not the shim. Not verified: a full decodable
+  AV1 or H.264 stream (the D3D12 encoder writes only the compressed frame data; the caller writes the OBU / SPS-PPS
+  headers), rate-control modes other than CQP, and chains of more than one reference. Decode capability is reported and
+  the decoder object creates, but no frame has been decoded.
+- **AV1 callers (Remote Codec) must meet five requirements, or AV1 fails or crashes on this driver.** These were found
+  on a 7900 XTX guest by matching FFmpeg's D3D12VA AV1 encoder and reading the runtime's own error strings:
+  1. Encoder heap dimensions must be 64-aligned: `CreateVideoEncoderHeap` rejects 1920×1080 with E_INVALIDARG and
+     accepts 1920×1088, so pad 1080p to 1088.
+  2. Supply the AV1 tile partition (`FrameSubregionsLayoutData.pTilesPartition_AV1`) even in full-frame mode — one tile,
+     sized in 64×64 superblocks. AMD's driver reads it unconditionally and segfaults on a null pointer.
+  3. On a key frame, mark all 8 DPB entries invalid (`ReconstructedPictureResourceIndex = 0xFF`); the runtime refuses a
+     key frame that appears to use references.
+  4. Reconstructed pictures must be created with `VIDEO_ENCODE_REFERENCE_ONLY | DENY_SHADER_RESOURCE`; the runtime
+     requires reference-only, and reference-only requires deny-shader-resource.
+  5. Use the transform mode the driver reports per frame type: LARGEST for key frames, SELECT for inter frames.
+  Level 5.2 (FFmpeg's default) was used; lower levels weren't re-tested at 1088. FreeStream itself doesn't drive
+  encoding, so these belong to the caller; Remote Codec's own codec negotiation lives in a separate repo and hasn't been
+  checked against them. The earlier H.264 P-frame failure was most likely requirement 4 (a plain reconstructed picture),
+  but it hasn't been re-run.
 - **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
   command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
   (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is

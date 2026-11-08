@@ -236,19 +236,22 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   the shim loaded that way rather than preloaded (no LD_PRELOAD), the probe and a 1080p H.264 IDR encode (11989 bytes, no
   errors) both passed. Still not done, and none of it the shim (EncodeFrame and the command list don't call it): HEVC Main
   encode is reported IsSupported=0 by the driver's config query, so its CreateVideoEncoder fails — an AMD limit on this
-  setup, and the earlier "HEVC encode: YES" was only the coarse VIDEO_ENCODER_CODEC check; AV1 is advertised (coarse check
-  and CODEC_CONFIGURATION_SUPPORT both say supported) and CreateVideoEncoder succeeds, but CreateVideoEncoderHeap fails
-  E_INVALIDARG at AV1 levels 4.0 and 4.2 with a heap descriptor shaped exactly like the working H.264 one, so no AV1 frame
-  can be encoded; VIDEO_ENCODER_SUPPORT1 (feature 47, which would report a driver-suggested level) returns E_INVALIDARG for
-  both H.264 and AV1, so it isn't available here to resolve that — AV1, like HEVC, is a driver/runtime limit on this stack,
-  and of the three only H.264 encodes, so Remote Codec should use H.264 on these guests. The shim does not mask the broken
-  codecs: it only fixes the GUID layout and passes every other capability query through, so AMD's AV1 encode advertisement
-  still reaches the runtime and a client that selects by advertised capability could try AV1 and fail at the heap. Making
-  the shim suppress AV1 would turn it from a translator into a codec filter and needs a guest to find the exact capability
-  field without also hiding H.264, so it is left unmade for now and clients must pick H.264. The H.264 P-frame's reconstructed-
-  picture command list is rejected at Close (E_INVALIDARG) with no message, as the guest has no d3d12SDKLayers to explain
-  it; the driver's encode statistics read zero; and the adapter's protected session type comes back empty, which the
-  runtime turns down for a default. Reconstructed pictures must be plain NV12 textures here; reference-only ones are refused.
+  setup, and the earlier "HEVC encode: YES" was only the coarse VIDEO_ENCODER_CODEC check. AV1 encode works
+  (2026-11-08, installed shim, 7900 XTX guest, matched against FFmpeg's D3D12VA AV1 encoder and the runtime's own error
+  strings, caught at libd3d12core's debug-message call): 1088-tall key frames encode deterministically (2489 bytes for a
+  gradient, 41 for flat grey), and an inter frame of an 8-pixel-shifted picture predicted from a reference key frame
+  came out at 1060 bytes against 234638 for the same picture as a key frame, with no encode errors and the device kept.
+  The earlier conclusion that AV1 is a driver limit was wrong; the test was missing five things the driver and runtime
+  require: 64-aligned heap dimensions (CreateVideoEncoderHeap refuses 1920×1080 and takes 1920×1088); the AV1 tile
+  partition supplied even in full-frame mode (AMD's driver reads RowCount×ColCount from it unconditionally and segfaults on
+  null); all 8 DPB entries marked 0xFF on a key frame; reconstructed pictures created VIDEO_ENCODE_REFERENCE_ONLY |
+  DENY_SHADER_RESOURCE (the runtime requires the first, and the first requires the second — the earlier "reference-only
+  textures are refused" was this missing flag); and the driver's per-frame-type transform mode (LARGEST for key, SELECT
+  for inter). Level 5.2 was used. These belong to the caller, since FreeStream doesn't drive encoding. Not verified: a
+  full decodable stream (the caller writes the OBU headers), rate control beyond CQP, multi-frame reference chains, and
+  the H.264 P-frame path, whose earlier Close failure was most likely the reference-only requirement but hasn't been
+  re-run. The driver's encode statistics read zero, and the adapter's protected session type comes back empty, which the
+  runtime turns down for a default.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy. New VM now starts the VM, waits over
   PowerShell Direct for `IMAGE_STATE_COMPLETE` (Microsoft's documented state for specialize and oobeSystem having finished),
   then checks the adapter, the host driver recorded in the guest's manifest, and Direct3D through dxdiag. A first start that doesn't finish within 30 minutes, or a GPU that isn't working
