@@ -230,11 +230,17 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   libstdc++ global, and stops converting if the driver reports standard GUIDs. With it preloaded into one test process:
   ID3D12VideoDevice 1 to 3, the decode, process and encode queues, H.264, HEVC and AV1 encode support, decode support,
   a decoder and its heap, and one 1080p H.264 IDR frame encoded on the GPU (11164 bytes, no errors, an IDR slice), with
-  the device not removed. Not done: the driver's encode statistics read zero; P-frames, HEVC and AV1 frames and any decode
-  haven't been run; the adapter's protected session type comes back empty from the driver, which the runtime turns down
-  and replaces with a default. Driver sync now builds the shim in the guest and puts it in place of each amdxc64.so, with
-  the driver kept as amdxc64.real.so. Compiled (2026-11-08), not run: that path, and the shim loaded that way rather than
-  preloaded, haven't run. The guest it was found on (192.168.1.25) doesn't have the shim installed.
+  the device not removed. Driver sync builds the shim in the guest and puts it in place of each amdxc64.so, keeping the
+  driver as amdxc64.real.so. Compiled 2026-11-08. The app's own sync path still hasn't run, but the same install command
+  was run by hand on 192.168.1.25 (2026-11-08): amdxc64.so is the 21 KB shim, amdxc64.real.so the 177 MB driver, and with
+  the shim loaded that way rather than preloaded (no LD_PRELOAD), the probe and a 1080p H.264 IDR encode (11989 bytes, no
+  errors) both passed. Still not done, and none of it the shim (EncodeFrame and the command list don't call it): HEVC Main
+  encode is reported IsSupported=0 by the driver's config query, so its CreateVideoEncoder fails — an AMD limit on this
+  setup, and the earlier "HEVC encode: YES" was only the coarse VIDEO_ENCODER_CODEC check; the AV1 encoder object creates
+  but the test's encoder heap was rejected (E_INVALIDARG), so no AV1 frame came out; the H.264 P-frame's reconstructed-
+  picture command list is rejected at Close (E_INVALIDARG) with no message, as the guest has no d3d12SDKLayers to explain
+  it; the driver's encode statistics read zero; and the adapter's protected session type comes back empty, which the
+  runtime turns down for a default. Reconstructed pictures must be plain NV12 textures here; reference-only ones are refused.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy. New VM now starts the VM, waits over
   PowerShell Direct for `IMAGE_STATE_COMPLETE` (Microsoft's documented state for specialize and oobeSystem having finished),
   then checks the adapter, the host driver recorded in the guest's manifest, and Direct3D through dxdiag. A first start that doesn't finish within 30 minutes, or a GPU that isn't working
