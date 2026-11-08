@@ -159,6 +159,9 @@ public static class LinuxGuestPlan
 
     public const string DznBuildLog = "/var/log/gpupvm-dzn.log";
 
+    /// <summary>Meson's own log from the Vulkan build, kept because the build folder is removed: it shows how far configure got.</summary>
+    public const string DznMesonLog = "/var/log/gpupvm-dzn-meson.log";
+
     /// <summary>
     /// Mesa's Vulkan-on-D3D12 driver, Dozen, built from the distribution's own Mesa source because neither Ubuntu nor
     /// Debian packages it. Only Debian-family guests so far; proven on Ubuntu 26.04 with Mesa 26.0.8. Temporary source
@@ -187,7 +190,7 @@ public static class LinuxGuestPlan
         APT='apt-get -o DPkg::Lock::Timeout=600'
         WORK=/var/tmp/gpupvm/mesa
         LISTS=/etc/apt/sources.list.d
-        cleanup() { rm -f "$LISTS"/gpupvm-src*; rm -rf "$WORK"; $APT update -qq || true; }
+        cleanup() { cp "$WORK"/mesa-*/build/meson-logs/meson-log.txt {{DznMesonLog}} 2>/dev/null || true; rm -f "$LISTS"/gpupvm-src*; rm -rf "$WORK"; $APT update -qq || true; }
         rm -f "$LISTS"/gpupvm-src*
         trap cleanup EXIT
 
@@ -404,11 +407,13 @@ public static class LinuxGuestPlan
         "dmesg 2>&1 | grep -i -e dxg -e hyperv_drm | tail -60; " +
         $"echo '=== libraries'; ls {WslLibDir} 2>&1; ls {WslDriversDir} 2>&1; cat {WslDriversDir}/GpuPvmManager.json 2>&1; ldconfig -p | grep -e d3d12 -e dxcore; " +
         "echo '=== rendering'; cat /usr/local/bin/gpu-run 2>&1; " + RendererProbe + "; " + VulkanProbe + "; " +
-        $"echo '=== vulkan build'; tail -40 {DznBuildLog} 2>&1; " +
+        $"echo '=== vulkan build'; tail -40 {DznBuildLog} 2>&1; tail -40 {DznMesonLog} 2>&1; " +
         $"echo '=== desktop mesa'; cat {MesaDesktopConf} 2>&1; systemctl is-active gpupvm-mesa-select 2>&1; " + DesktopProbe + $"; tail -40 {DesktopBuildLog} 2>&1; " +
         "echo '=== desktop'; systemctl is-active gdm 2>&1; loginctl list-sessions --no-legend 2>&1; journalctl -b --no-pager -n 40 -t gnome-shell 2>&1; " +
         "echo '=== packages'; grep -a -e ^Start-Date -e ^Commandline /var/log/apt/history.log 2>&1 | cut -c1-160 | tail -30; " +
-        "echo '=== crashes'; ls -l /var/crash 2>&1; true";
+        "echo '=== crashes'; ls -l /var/crash 2>&1; journalctl -k --no-pager 2>&1 | grep -i ' segfault at ' | tail -20; " +
+        "for f in /var/crash/*.crash; do [ -f \"$f\" ] && { echo \"--- $f\"; grep -a -E '^(ExecutablePath|InterpreterPath|Package|Signal|SegvAnalysis|ProcCmdline):' \"$f\" | cut -c1-300; }; done; " +
+        "dpkg-query -W meson python3 'python3.*-minimal' 2>&1; true";
 
     /// <summary>Asks Mesa what D3D12 renders with. Needs no display, so it works over SSH; a failure shows as llvmpipe.</summary>
     public const string RendererProbe = "GALLIUM_DRIVER=d3d12 eglinfo -B -p surfaceless 2>/dev/null | grep -i 'renderer' | head -4 || true";

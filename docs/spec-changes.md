@@ -208,6 +208,14 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   instead of `build-dep mesa` (173 packages, at least 1.3 GB, over 1 GB of it LLVM, Clang and Rust): 47 packages, 73 MB,
   none of the listed ones skipped. valgrind and libsensors were absent and the build still worked.
 - [ ] The dependency list on Debian and other Ubuntu releases. If their Mesa needs something else, configure names it.
+- [ ] Vulkan's `meson setup` segfaulted (exit 139) on a clean Ubuntu 26.04.1 guest through New VM (2026-11-06, StrutB-Dev1,
+  kernel 7.0.0-43, Mesa 26.0.8-1ubuntu0.3), seconds into configure. The same meson built the patched desktop Mesa minutes
+  later with different options. The app's commands on this path are unchanged since the runs that worked. Cause not known:
+  the crash report is in the guest and hasn't been read. Guest diagnostics now include the kernel's segfault line, the crash
+  report's summary, the meson and Python versions, and meson's log. Compiled (2026-11-08), not run. Another clean guest on the same kernel then built Vulkan with no crash, and that same guest, once settled,
+  ran the identical configure 100 times with no crash (2026-11-06, read in the guest: meson 1.10.1-1ubuntu2, Python
+  3.14.4-1ubuntu0.2). So it doesn't happen every time on that kernel. It may depend on a fresh install's conditions, which
+  haven't been reproduced.
 - [ ] Debian end to end: its silent install, dxgkrnl and the Vulkan build. If it can't build them, it comes out too.
 - [ ] Guest diagnostics, both the automatic and the on-demand path. Compiled, not run.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy. New VM now starts the VM, waits over
