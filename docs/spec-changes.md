@@ -299,6 +299,15 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   of reference-map slots and, with its assert compiled out, store_future_reference writes index 127 past the map, which
   a hardware watchpoint caught overwriting the runtime decoder's profile GUID (5b11d51b → 5b110002) — hence the "heap
   configuration doesn't match" messages. A conformant libx265 stream (DPB 5, B frames) decodes without that crash.
+  The blank decode, traced under gdb on an H.264 (libx264) stream: AMD's driver answers DECODE_SUPPORT for every profile
+  and size with SupportFlags=1, ConfigurationFlags=4 (REFERENCE_ONLY_ALLOCATIONS_REQUIRED) and DecodeTier=2, and Mesa
+  receives exactly that (read back from its CheckFeatureSupport struct); Mesa therefore decodes into reference-only
+  textures with output conversion on (its reference texture is set, which only that branch does), straight into the VA
+  surface's texture (no copy: d3d12_resource_copy_region was never called); the driver's DECODE_CONVERSION_SUPPORT for
+  NV12 1920×1088 → NV12 1920×1088, same colour space, says supported with that exact output size; the runtime raises no
+  message. Yet the output texture stays all zeros. What isn't known: whether the driver decodes into the reference-only
+  texture and its output conversion writes nothing, or the decode doesn't run on this stack at all. Reference-only
+  textures can't be read back, so telling these apart needs a standalone D3D12 decode test, not yet written.
   Not verified: hot-loading vgem under a running session with the fixed rule (only the boot path ran with it); the greeter
   seen on screen (from logs only); Debian 13. What was found first (read-only): the only DRM device is Hyper-V's
   card1, which has no render node; `vainfo` fails (`va_openDriver() returns 2`). From Mesa 26.x and libva 2.24 source: on a
