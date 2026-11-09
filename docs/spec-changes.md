@@ -286,6 +286,19 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   frame size in its headers and picture parameters, and Mesa uses that as the encode resolution without checking the
   driver's multiples, so the driver refuses it. Encoding 1088 lines while the frame header says 1080 would decode wrong
   at the bottom edge, so the fix (code the aligned size and signal 1080 as the render size) hasn't been designed yet.
+  Correction (2026-11-08): the earlier "decodes through VA-API" results only meant FFmpeg exited 0. Measured raw against
+  raw by frame index (raw testsrc2 source, encode, decode to raw yuv420p, PSNR per frame; comparing against a lavfi source
+  misleads, because Matroska's 1 ms timestamps make the PSNR filter pair every third frame with the wrong source frame):
+  `h264_vaapi` 52.33–53.90 dB, mean 52.44 (libx264 -qp 25 -bf 0: mean 51.03); `hevc_vaapi` 49.12–50.37, mean 49.30
+  (libx265 qp=25: 49.03). So VA-API encode is correct. VA-API decode is not: for h264_vaapi, libx264 and libx265 streams
+  it returns every frame as all zero bytes (5.07 dB against software decode on every frame), with no runtime message and
+  "0 decode errors"; an upload/download round trip through VA surfaces is byte-identical, so the surfaces and readback
+  work and the decoded picture never reaches the output surface. Cause not yet found. The HEVC decode crash above is a
+  second, separate fault: hevc_vaapi's stream declares sps_max_dec_pic_buffering_minus1 = 1 while every slice from the
+  third keeps num_negative_pics = 2 (HEVC 7.4.8 limits it to sps_max_dec_pic_buffering_minus1), so Mesa's decoder runs out
+  of reference-map slots and, with its assert compiled out, store_future_reference writes index 127 past the map, which
+  a hardware watchpoint caught overwriting the runtime decoder's profile GUID (5b11d51b → 5b110002) — hence the "heap
+  configuration doesn't match" messages. A conformant libx265 stream (DPB 5, B frames) decodes without that crash.
   Not verified: hot-loading vgem under a running session with the fixed rule (only the boot path ran with it); the greeter
   seen on screen (from logs only); Debian 13. What was found first (read-only): the only DRM device is Hyper-V's
   card1, which has no render node; `vainfo` fails (`va_openDriver() returns 2`). From Mesa 26.x and libva 2.24 source: on a

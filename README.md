@@ -123,13 +123,15 @@ Open items that future work should be aware of. Fuller detail, with what has and
   encoding, so these belong to the caller; Remote Codec's own codec negotiation lives in a separate repo and hasn't been
   checked against them. The earlier H.264 P-frame failure was most likely requirement 4 (a plain reconstructed picture),
   but it hasn't been re-run.
-- **VA-API: H.264 encode and decode work; HEVC encode works but HEVC decode doesn't; AV1 encode fails.** With nothing
-  set, FFmpeg's `h264_vaapi` encoded 30 1080p frames that decode cleanly in software and through VA-API. `hevc_vaapi`
-  encodes 30 frames that decode cleanly in software, once the Mesa patch works around a bug in WSL's D3D12 runtime
-  (it miscounts HEVC reference lists). VA-API decode of that HEVC stream removes the device (the runtime says the decoder
-  heap's configuration doesn't match the decoder's); not yet explained. `av1_vaapi` fails on its first frame: AMD's
-  driver requires AV1 frame height to be a multiple of 16 and width a multiple of 64, and Mesa passes 1080 through
-  unchanged. Details in `docs/spec-changes.md`. Most programs reach video hardware on Linux through
+- **VA-API: H.264 and HEVC encode work; VA-API decode does not; AV1 encode fails.** Measured raw frame against raw
+  frame by index (30 1080p frames, nothing set): `h264_vaapi` averages 52.4 dB PSNR against the source (libx264 at QP 25:
+  51.0), and `hevc_vaapi` 49.3 dB (libx265 at QP 25: 49.0), the latter once the Mesa patch works around a bug in WSL's
+  D3D12 runtime that miscounts HEVC reference lists. VA-API decode is broken: it runs with no errors but every frame it
+  returns is all zeros, for H.264 and HEVC alike (5.07 dB against software decode); cause not yet found. Decoding
+  FFmpeg's own `hevc_vaapi` output additionally crashes, because that stream is non-conformant (it keeps 2 reference
+  pictures while its SPS declares a DPB of 2) and Mesa's decoder writes past its reference map. `av1_vaapi` fails on its
+  first frame: AMD's driver requires AV1 frame height to be a multiple of 16 and width a multiple of 64, and Mesa passes
+  1080 through unchanged. Details in `docs/spec-changes.md`. Most programs reach video hardware on Linux through
   VA-API, not D3D12, so the desktop's patched Mesa build also builds Mesa's VA-API driver, and at boot (when `/dev/dxg`
   exists) the guest loads `vgem` for a render node and links libva's `vgem_drv_video.so` to that driver, as WSL does. On
   a 7900 XTX guest, with the setup script run by hand (not yet through New VM), plain `vainfo` on `/dev/dri/renderD128`
