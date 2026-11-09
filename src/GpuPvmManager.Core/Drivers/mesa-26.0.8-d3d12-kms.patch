@@ -381,3 +381,19 @@
 +         static_cast<int32_t>(associatedMetadata.m_associatedEncodeConfig.m_encoderPicParamsDesc.m_AV1PicData.ReferenceIndices[i]);
  
     pic_header->allow_high_precision_mv =
+--- a/src/gallium/frontends/va/picture_h264_enc.c
++++ b/src/gallium/frontends/va/picture_h264_enc.c
+@@ -289,6 +289,13 @@
+    context->desc.h264enc.seq.pic_order_cnt_type = h264->seq_fields.bits.pic_order_cnt_type;
+    context->desc.h264enc.seq.log2_max_frame_num_minus4 = h264->seq_fields.bits.log2_max_frame_num_minus4;
+    context->desc.h264enc.seq.log2_max_pic_order_cnt_lsb_minus4 = h264->seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4;
++   /* These were only ever read from a packed SPS, so an app that sends none left them 0: the D3D12 encoder reached
++    * UNREACHABLE("Unsupported H264 level") and crashed, and with the level set it wrote max_num_ref_frames 0 into
++    * the SPS of a stream whose P frames use a reference, which VA-API decode then got wrong. A packed SPS, parsed
++    * after this, still wins. */
++   context->desc.h264enc.seq.level_idc = h264->level_idc;
++   context->desc.h264enc.seq.max_num_ref_frames = h264->max_num_ref_frames;
++   context->desc.h264enc.seq.direct_8x8_inference_flag = h264->seq_fields.bits.direct_8x8_inference_flag;
+    context->desc.h264enc.seq.vui_parameters_present_flag = h264->vui_parameters_present_flag;
+    if (h264->vui_parameters_present_flag) {
+       context->desc.h264enc.seq.vui_flags.aspect_ratio_info_present_flag =

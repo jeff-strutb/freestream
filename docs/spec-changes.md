@@ -334,6 +334,22 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   (sources.debian.org, 25.0.7-2+deb13u1) by inserting the same code at the same anchors and diffing, and GNU patch
   applies them to those files with no offset or fuzz. 25.0.7 differs only in names (picParams.pAV1PicData, the HEVC
   manager's memcpy copy-out); every type and field the code uses exists there. Not built and not run on a Debian guest.
+  Remote Codec on the guest (2026-11-09, checked against its own report of what it calls; Remote Codec itself not run):
+  it uses VA-API only, H.264 High and HEVC Main, EncSlice, CBR, packed SPS/PPS, one reference, P frames. Mesa's driver
+  offers all of it (RateControl 0x416 includes CBR, EncPackedHeaders 0x1f, EncMaxRefFrames 1, HEVC PredictionDirection
+  0x1 so no B frames). Its GPU input path (GBM + EGL dma-buf import into a VA DRM_PRIME_2 surface) is not available:
+  Mesa's EGL on the vgem node has no EGL_EXT_image_dma_buf_import(_modifiers), and GBM buffers there are kernel dumb
+  buffers, which the render node refuses (DRM_IOCTL_MODE_CREATE_DUMB: Permission denied). Remote Codec's GL stage
+  then fails its extension check at startup and it captures through the CPU, uploading with vaDeriveImage, which this
+  guest supports. Mesa's D3D12 H.264 encoder always writes its own SPS/PPS from the configuration the driver uses,
+  so app headers can't disagree with the slices (the 8x8 transform, which AMD doesn't offer, is dropped from both).
+  A standalone encoder sending Remote Codec's exact H.264 parameters without packed headers found a Mesa frontend
+  gap: vlVaHandleVAEncSequenceParameterBufferTypeH264 never copied level_idc, max_num_ref_frames or
+  direct_8x8_inference_flag, which were only read from a packed SPS. With none, level 0 crashed the D3D12 encoder
+  (UNREACHABLE "Unsupported H264 level"), and max_num_ref_frames 0 in the SPS made VA-API decode of the stream wrong.
+  Both patches now copy the three from the sequence buffer. Measured after the fix: 60 frames at 8 and 20 Mbit/s
+  decode through VA-API identically to software decode (41.4 and 49.1 dB mean against the source). CBR with a
+  one-frame buffer is approximate: 5.4 and 8.5 Mbit/s on this simple content, +18-21% at 8 Mbit/s on testsrc2.
   Correction (2026-11-08): the earlier "decodes through VA-API" results only meant FFmpeg exited 0. Measured raw against
   raw by frame index (raw testsrc2 source, encode, decode to raw yuv420p, PSNR per frame; comparing against a lavfi source
   misleads, because Matroska's 1 ms timestamps make the PSNR filter pair every third frame with the wrong source frame):
