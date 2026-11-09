@@ -318,8 +318,16 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   GUID, leaving every field at its offset; that overwrites the start of the encryption GUID, which the driver never
   reads (its only code reference writes it into a caps answer, at +0xc44a21). A first attempt converted the whole block
   to the GetCaps layout; the heap then read the width as the picture count and asked the host for 2.4 GB, which the host
-  refused (seen as STATUS_BUFFER_TOO_SMALL, because dxgkrnl reports a short host reply as -EOVERFLOW). Still failing:
-  decoding hevc_vaapi's own non-conformant stream (see above) now removes the device instead of crashing.
+  refused (seen as STATUS_BUFFER_TOO_SMALL, because dxgkrnl reports a short host reply as -EOVERFLOW).
+  hevc_vaapi streams fixed (2026-11-09, Mesa rebuilt on the guest): the non-conformance was ours, not FFmpeg's. FFmpeg
+  passes one reference per P frame (LIBVA_TRACE: reference_frames[0] only). Mesa's VA frontend keeps a picture that has
+  left reference_frames in dpb[] for one more frame, marked evict, and Mesa's D3D12 HEVC reference manager passed every
+  dpb[] entry to the driver (dumped under gdb: from POC 2 on, DPB = reference, current, and the pending-eviction picture
+  at POC n-2), so the driver wrote 2 negative pictures into each slice's short-term RPS against
+  sps_max_dec_pic_buffering_minus1 = 1. The patch leaves pending-eviction and emptied entries out in begin_frame and
+  renumbers the lists. Measured: every slice now has num_negative_pics = 1, hevc_vaapi still averages 49.30 dB, and its
+  stream decodes through VA-API identically to software decode. Mesa's decoder still has no bounds check for other
+  encoders' non-conformant streams.
   Correction (2026-11-08): the earlier "decodes through VA-API" results only meant FFmpeg exited 0. Measured raw against
   raw by frame index (raw testsrc2 source, encode, decode to raw yuv420p, PSNR per frame; comparing against a lavfi source
   misleads, because Matroska's 1 ms timestamps make the PSNR filter pair every third frame with the wrong source frame):

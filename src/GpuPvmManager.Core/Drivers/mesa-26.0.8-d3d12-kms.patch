@@ -232,6 +232,54 @@
     *codecAllocation.pHEVCPicData = m_curFrameState;
  
     return true;
+@@ -200,6 +236,47 @@
+       }
+    }
+ 
++   /* The VA frontend keeps a picture that has left the app's reference_frames in dpb[] for one more frame, marked
++    * evict, and leaves emptied slots (id 0) in place. Handed to the driver, such a picture goes into the slice's
++    * short-term reference picture set as one kept for later, one more than the app's SPS allows: FFmpeg's hevc_vaapi
++    * stream declared a DPB of 2 while every slice from the third kept 2 earlier pictures (HEVC 7.4.8), and decoders
++    * overran their reference maps. Only the pictures the app still references and the current one go to the driver;
++    * pictures the app keeps for later are in its reference_frames and stay. The lists are renumbered to match.
++    */
++   {
++      auto &descs = m_CurrentFrameReferencesData.pReferenceFramesReconPictureDescriptors;
++      auto &textures = m_CurrentFrameReferencesData.ReferenceTextures;
++      std::vector<int> remap(hevcPic->dpb_size, -1);
++      uint32_t kept = 0;
++      for (uint32_t i = 0; i < hevcPic->dpb_size; i++) {
++         if (i != hevcPic->dpb_curr_pic && (hevcPic->dpb[i].evict || !hevcPic->dpb[i].id))
++            continue;
++         remap[i] = static_cast<int>(kept);
++         if (kept != i) {
++            descs[kept] = descs[i];
++            textures.pResources[kept] = textures.pResources[i];
++            textures.pSubresources[kept] = textures.pSubresources[i];
++         }
++         descs[kept].ReconstructedPictureResourceIndex = kept;
++         kept++;
++      }
++      if (kept != hevcPic->dpb_size) {
++         descs.resize(kept);
++         textures.pResources.resize(kept);
++         textures.pSubresources.resize(kept);
++         for (auto &e : m_CurrentFrameReferencesData.pList0ReferenceFrames)
++            if (e < remap.size() && remap[e] >= 0)
++               e = static_cast<UINT>(remap[e]);
++         for (auto &e : m_CurrentFrameReferencesData.pList1ReferenceFrames)
++            if (e < remap.size() && remap[e] >= 0)
++               e = static_cast<UINT>(remap[e]);
++         if (m_curFrameState.pReferenceFramesReconPictureDescriptors) {
++            m_curFrameState.ReferenceFramesReconPictureDescriptorsCount = kept;
++            m_curFrameState.pReferenceFramesReconPictureDescriptors = descs.data();
++         }
++      }
++   }
++
+ #ifdef MESA_DEBUG
+    print_dpb();
+    print_l0_l1_lists();
 --- a/src/gallium/drivers/d3d12/d3d12_video_enc.cpp
 +++ b/src/gallium/drivers/d3d12/d3d12_video_enc.cpp
 @@ -2872,6 +2872,18 @@

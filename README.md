@@ -127,11 +127,12 @@ Open items that future work should be aware of. Fuller detail, with what has and
   frame by index (30 1080p frames, nothing set): `h264_vaapi` averages 52.4 dB PSNR against the source (libx264 at QP 25:
   51.0), and `hevc_vaapi` 49.3 dB (libx265 at QP 25: 49.0), the latter once the Mesa patch works around a bug in WSL's
   D3D12 runtime that miscounts HEVC reference lists. VA-API decode is bit-identical to software decode on every frame
-  (libx264, `h264_vaapi`, libx265 and `av1_vaapi` streams, 30 frames each) once the GPU-P shim rewrites the decode
-  profile GUID in AMD's 24-byte form where the driver looks it up; before that the driver never recognised the codec
-  and returned all-zero frames. Not fixed: decoding `hevc_vaapi`'s own output removes the device, because that stream is
-  non-conformant (it keeps 2 reference pictures while its SPS declares a DPB of 2) and Mesa's decoder writes past its
-  reference map. `av1_vaapi` averages
+  (libx264, `h264_vaapi`, libx265, `hevc_vaapi` and `av1_vaapi` streams, 30 frames each) once the GPU-P shim rewrites
+  the decode profile GUID in AMD's 24-byte form where the driver looks it up; before that the driver never recognised
+  the codec and returned all-zero frames. `hevc_vaapi` streams also conform now: Mesa used to hand the driver a picture
+  the VA frontend was about to evict, so every slice kept 2 earlier pictures while the SPS allowed 1, and decoders ran
+  past their reference maps. Not covered: a non-conformant HEVC stream from another encoder can still overrun Mesa's
+  decoder, which has no bounds check there. `av1_vaapi` averages
   58.2 dB (57.9–60.8 per frame, decoded by dav1d with no warnings) once the Mesa patch fixes three things: it codes the
   surface's allocated 1088 lines (AMD takes AV1 sizes only in multiples of 64 × 16) and writes 1080 as the render size;
   it hands the driver the lowest equivalent `primary_ref_frame`, because AMD's driver files the reference under that
