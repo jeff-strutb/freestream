@@ -265,9 +265,28 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   "Failed to lock front buffer on /dev/dri/card1"). mutter 50's source checks the tag at startup and on hotplug for
   both node types, so the rule now matches `KERNELS=="vgem"`. After setup with it and a reboot, both nodes carry the tag,
   gnome-shell logged "Ignoring DRM device '/dev/dri/card0'" and chose card1, the greeter is up, no front-buffer errors,
-  and `vainfo` gives the same list. Not verified: an actual VA-API encode or decode (listing a profile isn't encoding;
-  HEVC is listed although AMD's driver refused HEVC encoder creation through D3D12 above, so expect HEVC encode to fail
-  in use); hot-loading vgem under a running session with the fixed rule (only the boot path ran with it); the greeter
+  and `vainfo` gives the same list. Encode through FFmpeg 8.0.1 (Ubuntu's), nothing set, `-vaapi_device
+  /dev/dri/renderD128`, 30 frames of 1920×1080 testsrc2 (2026-11-08): H.264 works — `h264_vaapi` wrote a High-profile
+  stream (1618049 bytes) that ffprobe counts as 30 frames and that decodes with no errors both in software and through
+  VA-API. HEVC encode first wrote 2 frames and then failed; the cause is a bug in WSL's libd3d12core.so, found in its
+  disassembly (the check at 0x3c1185 calling 0x3c3340): to count the unique entries of L0 and L1 it builds a
+  `std::vector` of L0+L1 zeros and appends the lists to it instead of reserving, so DPB index 0 always counts as
+  referenced, and a frame whose lists leave index 0 out is refused ("Number of unique elements in L0 + L1 lists (2) has
+  to be exactly the same as the number of DPB entries marked as IsRefUsedByCurrentPic (1)"). Mesa's own data, dumped
+  under gdb, was correct (frame 3: L0=[1], one entry used). The Mesa 26.0.8 patch now puts the referenced descriptors
+  first in `get_current_frame_picture_control_data` and renumbers the lists, and the setup script rebuilds Mesa when its
+  patch changes (a SHA-256 kept beside the build). Rebuilt on the guest by hand: `hevc_vaapi` wrote 30 Main frames
+  (1234150 bytes) that ffprobe counts as 30 and that decode in software with no errors. So the earlier D3D12 conclusion
+  that AMD doesn't support HEVC encode was wrong. Not fixed: VA-API decode of that HEVC stream removes the device ("The
+  decoder heap must have a D3D12_VIDEO_DECODE_CONFIGURATION that matches the decoder, but the reference frame at index
+  0 does not match", then the same for the current heap) and Mesa crashes in d3d12_video_buffer_destroy; why the heap's
+  configuration differs from the decoder's hasn't been found. Debian 13's patch doesn't have the HEVC fix. AV1 encode
+  fails on its first frame: the driver reports AV1 output resolution limits of width ×64 and height ×16 (so the README's
+  earlier "64-aligned" was wrong for height), FFmpeg's `av1_vaapi` pads its surfaces to 1920×1088 but sends 1080 as the
+  frame size in its headers and picture parameters, and Mesa uses that as the encode resolution without checking the
+  driver's multiples, so the driver refuses it. Encoding 1088 lines while the frame header says 1080 would decode wrong
+  at the bottom edge, so the fix (code the aligned size and signal 1080 as the render size) hasn't been designed yet.
+  Not verified: hot-loading vgem under a running session with the fixed rule (only the boot path ran with it); the greeter
   seen on screen (from logs only); Debian 13. What was found first (read-only): the only DRM device is Hyper-V's
   card1, which has no render node; `vainfo` fails (`va_openDriver() returns 2`). From Mesa 26.x and libva 2.24 source: on a
   vgem render node libva asks for `vgem_drv_video.so` (it maps vgem to d3d12 only when uname says WSL); Mesa's VA driver

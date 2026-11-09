@@ -187,3 +187,48 @@
  
     d3d12_transition_resource_state(ctx, res,
                                     D3D12_RESOURCE_STATE_COMMON,
+--- a/src/gallium/drivers/d3d12/d3d12_video_encoder_references_manager_hevc.cpp
++++ b/src/gallium/drivers/d3d12/d3d12_video_encoder_references_manager_hevc.cpp
+@@ -40,6 +40,42 @@
+    if (codecAllocation.DataSize != sizeof(D3D12_VIDEO_ENCODER_PICTURE_CONTROL_CODEC_DATA_HEVC2))
+       return false;
+ 
++   /* WSL's D3D12 runtime counts the unique entries of L0 and L1 in a vector that also holds one zero per
++    * entry, so it counts DPB index 0 as referenced whether it is or not, and refuses a frame whose lists
++    * leave index 0 out ("Number of unique elements in L0 + L1 lists (2) has to be exactly the same as the
++    * number of DPB entries marked as IsRefUsedByCurrentPic (1)"): every P frame after the first. Putting
++    * the referenced descriptors first makes index 0 always one of them. Only their order changes: each
++    * keeps its ReconstructedPictureResourceIndex, and the lists are renumbered to match. Running it twice
++    * changes nothing. Skipped when the lists are modified, since those entries don't index descriptors.
++    */
++   auto &descs = m_CurrentFrameReferencesData.pReferenceFramesReconPictureDescriptors;
++   auto &l0 = m_CurrentFrameReferencesData.pList0ReferenceFrames;
++   auto &l1 = m_CurrentFrameReferencesData.pList1ReferenceFrames;
++   if ((m_curFrameState.List0ReferenceFramesCount || m_curFrameState.List1ReferenceFramesCount) &&
++       !m_curFrameState.List0RefPicModificationsCount && !m_curFrameState.List1RefPicModificationsCount &&
++       m_curFrameState.pReferenceFramesReconPictureDescriptors == descs.data() &&
++       (!m_curFrameState.List0ReferenceFramesCount || m_curFrameState.pList0ReferenceFrames == l0.data()) &&
++       (!m_curFrameState.List1ReferenceFramesCount || m_curFrameState.pList1ReferenceFrames == l1.data())) {
++      std::vector<UINT> renumber(descs.size());
++      std::vector<D3D12_VIDEO_ENCODER_REFERENCE_PICTURE_DESCRIPTOR_HEVC> ordered;
++      ordered.reserve(descs.size());
++      for (int used = 1; used >= 0; used--) {
++         for (size_t i = 0; i < descs.size(); i++) {
++            if ((descs[i].IsRefUsedByCurrentPic ? 1 : 0) == used) {
++               renumber[i] = static_cast<UINT>(ordered.size());
++               ordered.push_back(descs[i]);
++            }
++         }
++      }
++      std::copy(ordered.begin(), ordered.end(), descs.begin());
++      for (UINT k = 0; k < m_curFrameState.List0ReferenceFramesCount && k < l0.size(); k++)
++         if (l0[k] < renumber.size())
++            l0[k] = renumber[l0[k]];
++      for (UINT k = 0; k < m_curFrameState.List1ReferenceFramesCount && k < l1.size(); k++)
++         if (l1[k] < renumber.size())
++            l1[k] = renumber[l1[k]];
++   }
++
+    *codecAllocation.pHEVCPicData = m_curFrameState;
+ 
+    return true;

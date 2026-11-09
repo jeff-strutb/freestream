@@ -109,8 +109,9 @@ Open items that future work should be aware of. Fuller detail, with what has and
   the decoder object creates, but no frame has been decoded.
 - **AV1 callers (Remote Codec) must meet five requirements, or AV1 fails or crashes on this driver.** These were found
   on a 7900 XTX guest by matching FFmpeg's D3D12VA AV1 encoder and reading the runtime's own error strings:
-  1. Encoder heap dimensions must be 64-aligned: `CreateVideoEncoderHeap` rejects 1920×1080 with E_INVALIDARG and
-     accepts 1920×1088, so pad 1080p to 1088.
+  1. Encoder heap dimensions must meet the driver's AV1 resolution multiples, width ×64 and height ×16 (reported by
+     its output-resolution caps): `CreateVideoEncoderHeap` rejects 1920×1080 with E_INVALIDARG and accepts 1920×1088,
+     so pad 1080p to 1088.
   2. Supply the AV1 tile partition (`FrameSubregionsLayoutData.pTilesPartition_AV1`) even in full-frame mode — one tile,
      sized in 64×64 superblocks. AMD's driver reads it unconditionally and segfaults on a null pointer.
   3. On a key frame, mark all 8 DPB entries invalid (`ReconstructedPictureResourceIndex = 0xFF`); the runtime refuses a
@@ -122,14 +123,20 @@ Open items that future work should be aware of. Fuller detail, with what has and
   encoding, so these belong to the caller; Remote Codec's own codec negotiation lives in a separate repo and hasn't been
   checked against them. The earlier H.264 P-frame failure was most likely requirement 4 (a plain reconstructed picture),
   but it hasn't been re-run.
-- **VA-API comes up on the GPU; no VA-API encode has been run yet.** Most programs reach video hardware on Linux through
+- **VA-API: H.264 encode and decode work; HEVC encode works but HEVC decode doesn't; AV1 encode fails.** With nothing
+  set, FFmpeg's `h264_vaapi` encoded 30 1080p frames that decode cleanly in software and through VA-API. `hevc_vaapi`
+  encodes 30 frames that decode cleanly in software, once the Mesa patch works around a bug in WSL's D3D12 runtime
+  (it miscounts HEVC reference lists). VA-API decode of that HEVC stream removes the device (the runtime says the decoder
+  heap's configuration doesn't match the decoder's); not yet explained. `av1_vaapi` fails on its first frame: AMD's
+  driver requires AV1 frame height to be a multiple of 16 and width a multiple of 64, and Mesa passes 1080 through
+  unchanged. Details in `docs/spec-changes.md`. Most programs reach video hardware on Linux through
   VA-API, not D3D12, so the desktop's patched Mesa build also builds Mesa's VA-API driver, and at boot (when `/dev/dxg`
   exists) the guest loads `vgem` for a render node and links libva's `vgem_drv_video.so` to that driver, as WSL does. On
   a 7900 XTX guest, with the setup script run by hand (not yet through New VM), plain `vainfo` on `/dev/dri/renderD128`
   with nothing set reports Mesa's D3D12 driver on the GPU with H.264, HEVC and AV1 encode and decode, and the login
-  screen still comes up after a reboot (GNOME is told by a udev rule to ignore `vgem`). Not verified: a real VA-API
-  encode or decode; HEVC is listed but AMD's driver refuses HEVC encoders, so it will most likely fail in use. Details
-  in `docs/spec-changes.md`.
+  screen still comes up after a reboot (GNOME is told by a udev rule to ignore `vgem`). `vainfo` listing a profile does
+  not mean it works: see the encode and decode results above. Decode was checked only on the streams these
+  encodes produced. Details in `docs/spec-changes.md`.
 - **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
   command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
   (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is

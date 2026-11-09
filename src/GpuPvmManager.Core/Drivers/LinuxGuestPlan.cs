@@ -327,10 +327,15 @@ public static class LinuxGuestPlan
           ninja -C build install
           test -f {{MesaDesktopLib}}/libgbm.so.1
           test -e {{MesaDesktopVa}}
+          sha256sum < "$P" | cut -d' ' -f1 > {{MesaDesktopDir}}/gpupvm-patch.sha256
         }
 
-        # A build from before VA-API was added has no VA driver, so it's rebuilt once.
-        if [ ! -f {{MesaDesktopLib}}/libgbm.so.1 ] || [ ! -e {{MesaDesktopVa}} ]; then build; fi
+        # Rebuilt when the patch for the installed Mesa changes (a build from before this has no record of its patch),
+        # and when a build from before VA-API has no VA driver.
+        MV=$(dpkg-query -W -f='${Version}' libgl1-mesa-dri 2>/dev/null | sed 's/^[0-9]*://; s/-[^-]*$//' || true)
+        WANT=$(sha256sum < /var/tmp/gpupvm/mesa-$MV-d3d12-kms.patch 2>/dev/null | cut -d' ' -f1 || true)
+        HAVE=$(cat {{MesaDesktopDir}}/gpupvm-patch.sha256 2>/dev/null || true)
+        if [ ! -f {{MesaDesktopLib}}/libgbm.so.1 ] || [ ! -e {{MesaDesktopVa}} ] || [ "$WANT" != "$HAVE" ]; then build; fi
 
         # VA-API. Hyper-V's DRM device has no render node and no video, so VA-API programs find nothing. vgem gives them a
         # render node; Mesa's VA driver sees a vgem device and opens the GPU through D3D12 (the patch's driver order puts
