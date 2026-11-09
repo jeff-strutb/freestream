@@ -169,3 +169,199 @@
  
     d3d12_transition_resource_state(ctx, res,
                                     D3D12_RESOURCE_STATE_COMMON,
+--- a/src/gallium/drivers/d3d12/d3d12_video_encoder_references_manager_hevc.cpp
++++ b/src/gallium/drivers/d3d12/d3d12_video_encoder_references_manager_hevc.cpp
+@@ -36,6 +36,42 @@
+ {
+    assert((codecAllocation.DataSize == sizeof(D3D12_VIDEO_ENCODER_PICTURE_CONTROL_CODEC_DATA_HEVC)) ||
+           (codecAllocation.DataSize == sizeof(D3D12_VIDEO_ENCODER_PICTURE_CONTROL_CODEC_DATA_HEVC1)));
++   /* WSL's D3D12 runtime counts the unique entries of L0 and L1 in a vector that also holds one zero per
++    * entry, so it counts DPB index 0 as referenced whether it is or not, and refuses a frame whose lists
++    * leave index 0 out ("Number of unique elements in L0 + L1 lists (2) has to be exactly the same as the
++    * number of DPB entries marked as IsRefUsedByCurrentPic (1)"): every P frame after the first. Putting
++    * the referenced descriptors first makes index 0 always one of them. Only their order changes: each
++    * keeps its ReconstructedPictureResourceIndex, and the lists are renumbered to match. Running it twice
++    * changes nothing. Skipped when the lists are modified, since those entries don't index descriptors.
++    */
++   auto &descs = m_CurrentFrameReferencesData.pReferenceFramesReconPictureDescriptors;
++   auto &l0 = m_CurrentFrameReferencesData.pList0ReferenceFrames;
++   auto &l1 = m_CurrentFrameReferencesData.pList1ReferenceFrames;
++   if ((m_curFrameState.List0ReferenceFramesCount || m_curFrameState.List1ReferenceFramesCount) &&
++       !m_curFrameState.List0RefPicModificationsCount && !m_curFrameState.List1RefPicModificationsCount &&
++       m_curFrameState.pReferenceFramesReconPictureDescriptors == descs.data() &&
++       (!m_curFrameState.List0ReferenceFramesCount || m_curFrameState.pList0ReferenceFrames == l0.data()) &&
++       (!m_curFrameState.List1ReferenceFramesCount || m_curFrameState.pList1ReferenceFrames == l1.data())) {
++      std::vector<UINT> renumber(descs.size());
++      std::vector<D3D12_VIDEO_ENCODER_REFERENCE_PICTURE_DESCRIPTOR_HEVC> ordered;
++      ordered.reserve(descs.size());
++      for (int used = 1; used >= 0; used--) {
++         for (size_t i = 0; i < descs.size(); i++) {
++            if ((descs[i].IsRefUsedByCurrentPic ? 1 : 0) == used) {
++               renumber[i] = static_cast<UINT>(ordered.size());
++               ordered.push_back(descs[i]);
++            }
++         }
++      }
++      std::copy(ordered.begin(), ordered.end(), descs.begin());
++      for (UINT k = 0; k < m_curFrameState.List0ReferenceFramesCount && k < l0.size(); k++)
++         if (l0[k] < renumber.size())
++            l0[k] = renumber[l0[k]];
++      for (UINT k = 0; k < m_curFrameState.List1ReferenceFramesCount && k < l1.size(); k++)
++         if (l1[k] < renumber.size())
++            l1[k] = renumber[l1[k]];
++   }
++
+    memcpy(codecAllocation.pHEVCPicData1, &m_curFrameState, codecAllocation.DataSize);
+    memset((uint8_t *)(codecAllocation.pHEVCPicData1) + codecAllocation.DataSize, 0, sizeof(m_curFrameState) - codecAllocation.DataSize);
+    return true;
+@@ -378,6 +414,47 @@
+       }
+    }
+ 
++   /* The VA frontend keeps a picture that has left the app's reference_frames in dpb[] for one more frame, marked
++    * evict, and leaves emptied slots (id 0) in place. Handed to the driver, such a picture goes into the slice's
++    * short-term reference picture set as one kept for later, one more than the app's SPS allows: FFmpeg's hevc_vaapi
++    * stream declared a DPB of 2 while every slice from the third kept 2 earlier pictures (HEVC 7.4.8), and decoders
++    * overran their reference maps. Only the pictures the app still references and the current one go to the driver;
++    * pictures the app keeps for later are in its reference_frames and stay. The lists are renumbered to match.
++    */
++   {
++      auto &descs = m_CurrentFrameReferencesData.pReferenceFramesReconPictureDescriptors;
++      auto &textures = m_CurrentFrameReferencesData.ReferenceTextures;
++      std::vector<int> remap(hevcPic->dpb_size, -1);
++      uint32_t kept = 0;
++      for (uint32_t i = 0; i < hevcPic->dpb_size; i++) {
++         if (i != hevcPic->dpb_curr_pic && (hevcPic->dpb[i].evict || !hevcPic->dpb[i].id))
++            continue;
++         remap[i] = static_cast<int>(kept);
++         if (kept != i) {
++            descs[kept] = descs[i];
++            textures.pResources[kept] = textures.pResources[i];
++            textures.pSubresources[kept] = textures.pSubresources[i];
++         }
++         descs[kept].ReconstructedPictureResourceIndex = kept;
++         kept++;
++      }
++      if (kept != hevcPic->dpb_size) {
++         descs.resize(kept);
++         textures.pResources.resize(kept);
++         textures.pSubresources.resize(kept);
++         for (auto &e : m_CurrentFrameReferencesData.pList0ReferenceFrames)
++            if (e < remap.size() && remap[e] >= 0)
++               e = static_cast<UINT>(remap[e]);
++         for (auto &e : m_CurrentFrameReferencesData.pList1ReferenceFrames)
++            if (e < remap.size() && remap[e] >= 0)
++               e = static_cast<UINT>(remap[e]);
++         if (m_curFrameState.pReferenceFramesReconPictureDescriptors) {
++            m_curFrameState.ReferenceFramesReconPictureDescriptorsCount = kept;
++            m_curFrameState.pReferenceFramesReconPictureDescriptors = descs.data();
++         }
++      }
++   }
++
+    print_dpb();
+    print_l0_l1_lists();
+ }
+--- a/src/gallium/drivers/d3d12/d3d12_video_enc.cpp
++++ b/src/gallium/drivers/d3d12/d3d12_video_enc.cpp
+@@ -1835,6 +1835,18 @@
+    D3D12_VIDEO_SAMPLE srcTextureDesc = {};
+    srcTextureDesc.Width = srcTexture->width;
+    srcTextureDesc.Height = srcTexture->height;
++   /* AV1: code the size of the texture as allocated, not the surface's own size. Mesa allocates VA surfaces
++    * with the height rounded up to 16 (1920 x 1080 gets 1088 lines), and AMD's driver takes AV1 frame sizes
++    * only in multiples of 64 x 16, so it refuses 1080. The AV1 render size still comes from the picture's
++    * frame_width and frame_height (the surface's own size).
++    */
++   if (u_reduce_video_profile(pD3D12Enc->base.profile) == PIPE_VIDEO_FORMAT_AV1) {
++      struct d3d12_video_buffer *pD3D12VideoBuffer = (struct d3d12_video_buffer *) srcTexture;
++      if (pD3D12VideoBuffer->texture) {
++         srcTextureDesc.Width = pD3D12VideoBuffer->texture->base.b.width0;
++         srcTextureDesc.Height = pD3D12VideoBuffer->texture->base.b.height0;
++      }
++   }
+    srcTextureDesc.Format.Format = d3d12_get_format(srcTexture->buffer_format);
+    if(!d3d12_video_encoder_update_current_encoder_config_state(pD3D12Enc, srcTextureDesc, picture)) {
+       debug_printf("d3d12_video_encoder_update_current_encoder_config_state failed!\n");
+--- a/src/gallium/drivers/d3d12/d3d12_video_enc_av1.cpp
++++ b/src/gallium/drivers/d3d12/d3d12_video_enc_av1.cpp
+@@ -578,8 +578,14 @@
+    capDataTilesSupport.Profile.pAV1Profile = &pD3D12Enc->m_currentEncodeConfig.m_encoderProfileDesc.m_AV1Profile;
+    capDataTilesSupport.Level.DataSize = sizeof(pD3D12Enc->m_currentEncodeConfig.m_encoderLevelDesc.m_AV1LevelSetting);
+    capDataTilesSupport.Level.pAV1LevelSetting = &pD3D12Enc->m_currentEncodeConfig.m_encoderLevelDesc.m_AV1LevelSetting;
+-   capDataTilesSupport.FrameResolution.Width = pAV1Pic->frame_width;
+-   capDataTilesSupport.FrameResolution.Height = pAV1Pic->frame_height;
++   /* The coded size (m_currentResolution, the size the encoder heap is created with), not the picture's
++    * frame size, which can be smaller (1080 in a 1088-line texture) and which AMD's driver refuses for AV1.
++    * The tile grid is counted in 64 x 64 superblocks, the same for both sizes.
++    */
++   capDataTilesSupport.FrameResolution.Width = pD3D12Enc->m_currentEncodeConfig.m_currentResolution.Width ?
++      pD3D12Enc->m_currentEncodeConfig.m_currentResolution.Width : pAV1Pic->frame_width;
++   capDataTilesSupport.FrameResolution.Height = pD3D12Enc->m_currentEncodeConfig.m_currentResolution.Height ?
++      pD3D12Enc->m_currentEncodeConfig.m_currentResolution.Height : pAV1Pic->frame_height;
+    capDataTilesSupport.SubregionMode = requestedTilesMode;
+    capDataTilesSupport.CodecSupport.DataSize =
+       sizeof(pD3D12Enc->m_currentEncodeCapabilities.m_encoderCodecSpecificConfigCaps.m_AV1TileCaps);
+@@ -641,6 +647,13 @@
+       is_supported = false;
+       return config;
+    }
++   /* AMD's driver (RX 7900 XTX, driver 32.0.32015) advertises REFERENCE_INDICES among its post-encode values but
++    * returns zero for every index, whatever references the frame used. The frame header must then carry the
++    * indices the frame was encoded with, so treat that value as not reported.
++    */
++   if (pD3D12Enc->m_pD3D12Screen->vendor_id == 0x1002)
++      pD3D12Enc->m_currentEncodeCapabilities.m_encoderCodecSpecificConfigCaps.m_AV1CodecCaps.PostEncodeValuesFlags &=
++         ~D3D12_VIDEO_ENCODER_AV1_POST_ENCODE_VALUES_FLAG_REFERENCE_INDICES;
+ 
+    // Enable features requested by gallium
+ 
+@@ -1475,6 +1488,19 @@
+          picParams.pAV1PicData->PrimaryRefFrame = 7; /* PRIMARY_REF_NONE */
+       else
+          picParams.pAV1PicData->PrimaryRefFrame = pAV1Pic->primary_ref_frame;
++      /* primary_ref_frame names an entry of ref_frame_idx; any entry holding the same slot loads the same
++       * state, so use the lowest. AMD's single-reference AV1 encoder places the reference picture at the entry
++       * PrimaryRefFrame names and predicts from entry 0 (LAST) only: with FFmpeg's primary_ref_frame 1 every
++       * second frame was coded against no reference at all.
++       */
++      if (!FrameIsIntra && picParams.pAV1PicData->PrimaryRefFrame < ARRAY_SIZE(picParams.pAV1PicData->ReferenceIndices)) {
++         for (uint32_t i = 0; i < picParams.pAV1PicData->PrimaryRefFrame; i++) {
++            if (picParams.pAV1PicData->ReferenceIndices[i] == picParams.pAV1PicData->ReferenceIndices[picParams.pAV1PicData->PrimaryRefFrame]) {
++               picParams.pAV1PicData->PrimaryRefFrame = i;
++               break;
++            }
++         }
++      }
+       debug_printf("App requested primary_ref_frame: %" PRIu32 "\n", pAV1Pic->primary_ref_frame);
+       picParams.pAV1PicData->RefreshFrameFlags = pAV1Pic->refresh_frame_flags;
+    }
+@@ -1904,7 +1930,12 @@
+    {
+       debug_printf("[d3d12_video_enc_av1] Parsing driver post encode "
+                    "values...D3D12_VIDEO_ENCODER_AV1_POST_ENCODE_VALUES_FLAG_PRIMARY_REF_FRAME\n");
+-      pic_header->primary_ref_frame = static_cast<uint32_t>(pParsedPostEncodeValues->PrimaryRefFrame);
++      /* Only a driver that reports PRIMARY_REF_FRAME fills it; otherwise it is the value the frame was encoded with. */
++      if ((associatedMetadata.m_associatedEncodeCapabilities.m_encoderCodecSpecificConfigCaps.m_AV1CodecCaps.PostEncodeValuesFlags &
++           D3D12_VIDEO_ENCODER_AV1_POST_ENCODE_VALUES_FLAG_PRIMARY_REF_FRAME) != 0)
++         pic_header->primary_ref_frame = static_cast<uint32_t>(pParsedPostEncodeValues->PrimaryRefFrame);
++      else
++         pic_header->primary_ref_frame = associatedMetadata.m_associatedEncodeConfig.m_encoderPicParamsDesc.m_AV1PicData.PrimaryRefFrame;
+       debug_printf("Post encode primary_ref_frame: %" PRIu32 "\n", pic_header->primary_ref_frame);
+    }
+ 
+@@ -2011,8 +2042,13 @@
+                                          .OrderHint;
+    }
+ 
++   /* Only a driver that reports REFERENCE_INDICES fills them; otherwise they are the indices the frame was encoded with. */
++   const bool driverReportsReferenceIndices =
++      (associatedMetadata.m_associatedEncodeCapabilities.m_encoderCodecSpecificConfigCaps.m_AV1CodecCaps.PostEncodeValuesFlags & D3D12_VIDEO_ENCODER_AV1_POST_ENCODE_VALUES_FLAG_REFERENCE_INDICES) != 0;
+    for (uint8_t i = 0; i < ARRAY_SIZE(pParsedPostEncodeValues->ReferenceIndices); i++)
+-      pic_header->ref_frame_idx[i] = static_cast<int32_t>(pParsedPostEncodeValues->ReferenceIndices[i]);
++      pic_header->ref_frame_idx[i] = driverReportsReferenceIndices ?
++         static_cast<int32_t>(pParsedPostEncodeValues->ReferenceIndices[i]) :
++         static_cast<int32_t>(associatedMetadata.m_associatedEncodeConfig.m_encoderPicParamsDesc.m_AV1PicData.ReferenceIndices[i]);
+ 
+    pic_header->allow_high_precision_mv =
+       ((associatedMetadata.m_associatedEncodeConfig.m_encoderPicParamsDesc.m_AV1PicData.Flags &

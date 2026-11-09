@@ -132,7 +132,8 @@ Open items that future work should be aware of. Fuller detail, with what has and
   the codec and returned all-zero frames. `hevc_vaapi` streams also conform now: Mesa used to hand the driver a picture
   the VA frontend was about to evict, so every slice kept 2 earlier pictures while the SPS allowed 1, and decoders ran
   past their reference maps. Not covered: a non-conformant HEVC stream from another encoder can still overrun Mesa's
-  decoder, which has no bounds check there. `av1_vaapi` averages
+  decoder, which has no bounds check there; and Debian 13's Mesa 25.0.7 patch carries the same video fixes (they apply
+  cleanly to Debian's source) but hasn't been built or run on a Debian guest. `av1_vaapi` averages
   58.2 dB (57.9–60.8 per frame, decoded by dav1d with no warnings) once the Mesa patch fixes three things: it codes the
   surface's allocated 1088 lines (AMD takes AV1 sizes only in multiples of 64 × 16) and writes 1080 as the render size;
   it hands the driver the lowest equivalent `primary_ref_frame`, because AMD's driver files the reference under that

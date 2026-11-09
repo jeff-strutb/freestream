@@ -280,7 +280,7 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   that AMD doesn't support HEVC encode was wrong. Not fixed: VA-API decode of that HEVC stream removes the device ("The
   decoder heap must have a D3D12_VIDEO_DECODE_CONFIGURATION that matches the decoder, but the reference frame at index
   0 does not match", then the same for the current heap) and Mesa crashes in d3d12_video_buffer_destroy; why the heap's
-  configuration differs from the decoder's hasn't been found. Debian 13's patch doesn't have the HEVC fix. AV1 encode
+  configuration differs from the decoder's hasn't been found. AV1 encode
   fails on its first frame: the driver reports AV1 output resolution limits of width ×64 and height ×16 (so the README's
   earlier "64-aligned" was wrong for height), FFmpeg's `av1_vaapi` pads its surfaces to 1920×1088 but sends 1080 as the
   frame size in its headers and picture parameters, and Mesa uses that as the encode resolution without checking the
@@ -328,6 +328,12 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   renumbers the lists. Measured: every slice now has num_negative_pics = 1, hevc_vaapi still averages 49.30 dB, and its
   stream decodes through VA-API identically to software decode. Mesa's decoder still has no bounds check for other
   encoders' non-conformant streams.
+  Debian 13 (2026-11-09): the Mesa 25.0.7 patch now carries the same video fixes (the WSL HEVC list workaround, the
+  HEVC DPB fix, and the AV1 size, primary_ref_frame and header fixes); the shim and the build script are shared, so the
+  decode fix and the VA-API setup already applied. The hunks were generated against Debian's own 25.0.7 files
+  (sources.debian.org, 25.0.7-2+deb13u1) by inserting the same code at the same anchors and diffing, and GNU patch
+  applies them to those files with no offset or fuzz. 25.0.7 differs only in names (picParams.pAV1PicData, the HEVC
+  manager's memcpy copy-out); every type and field the code uses exists there. Not built and not run on a Debian guest.
   Correction (2026-11-08): the earlier "decodes through VA-API" results only meant FFmpeg exited 0. Measured raw against
   raw by frame index (raw testsrc2 source, encode, decode to raw yuv420p, PSNR per frame; comparing against a lavfi source
   misleads, because Matroska's 1 ms timestamps make the PSNR filter pair every third frame with the wrong source frame):

@@ -266,9 +266,10 @@ public static class LinuxGuestPlan
     /// without a GPU it could only fall back to softpipe, so a VM whose GPU was removed goes back to the stock Mesa and its
     /// login screen keeps working. Proven through New VM on Ubuntu 26.04.1 with Mesa 26.0.8; Debian 13's Mesa 25.0.7 has a
     /// port that hasn't run. A Mesa with no patch stops here and setup says so. Reads its patch from /var/tmp/gpupvm.
-    /// The same build is meant to carry Mesa's VA-API driver, which the boot service hands to libva for a vgem render node,
-    /// so VA-API programs reach the video engines through D3D12 with nothing set. Not yet run: worked out from Mesa 26.x
-    /// and libva 2.24 source and the guest's installed files, not built or tried on a guest.
+    /// The same build carries Mesa's VA-API driver, which the boot service hands to libva for a vgem render node, so VA-API
+    /// programs reach the video engines through D3D12 with nothing set. Run by hand (not through New VM) on Ubuntu 26.04
+    /// with Mesa 26.0.8 on a 7900 XTX: H.264, HEVC and AV1 encode and decode work. Debian 13's patch carries the same
+    /// video fixes, applied cleanly to Debian's 25.0.7 source but not built or run.
     /// </summary>
     public static string? BuildDesktop(LinuxFamily f) => f == LinuxFamily.Debian ? DesktopBuildScript.Replace("\r\n", "\n", StringComparison.Ordinal) : null;
 
