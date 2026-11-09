@@ -123,21 +123,22 @@ Open items that future work should be aware of. Fuller detail, with what has and
   encoding, so these belong to the caller; Remote Codec's own codec negotiation lives in a separate repo and hasn't been
   checked against them. The earlier H.264 P-frame failure was most likely requirement 4 (a plain reconstructed picture),
   but it hasn't been re-run.
-- **VA-API: H.264, HEVC and AV1 encode work; VA-API decode does not.** Measured raw frame against raw
+- **VA-API: H.264, HEVC and AV1 encode and decode work.** Measured raw frame against raw
   frame by index (30 1080p frames, nothing set): `h264_vaapi` averages 52.4 dB PSNR against the source (libx264 at QP 25:
   51.0), and `hevc_vaapi` 49.3 dB (libx265 at QP 25: 49.0), the latter once the Mesa patch works around a bug in WSL's
-  D3D12 runtime that miscounts HEVC reference lists. VA-API decode is broken: it runs with no errors but every frame it
-  returns is all zeros, for H.264 and HEVC alike (5.07 dB against software decode); cause not yet found. Decoding
-  FFmpeg's own `hevc_vaapi` output additionally crashes, because that stream is non-conformant (it keeps 2 reference
-  pictures while its SPS declares a DPB of 2) and Mesa's decoder writes past its reference map. `av1_vaapi` averages
+  D3D12 runtime that miscounts HEVC reference lists. VA-API decode is bit-identical to software decode on every frame
+  (libx264, `h264_vaapi`, libx265 and `av1_vaapi` streams, 30 frames each) once the GPU-P shim rewrites the decode
+  profile GUID in AMD's 24-byte form where the driver looks it up; before that the driver never recognised the codec
+  and returned all-zero frames. Not fixed: decoding `hevc_vaapi`'s own output removes the device, because that stream is
+  non-conformant (it keeps 2 reference pictures while its SPS declares a DPB of 2) and Mesa's decoder writes past its
+  reference map. `av1_vaapi` averages
   58.2 dB (57.9–60.8 per frame, decoded by dav1d with no warnings) once the Mesa patch fixes three things: it codes the
   surface's allocated 1088 lines (AMD takes AV1 sizes only in multiples of 64 × 16) and writes 1080 as the render size;
   it hands the driver the lowest equivalent `primary_ref_frame`, because AMD's driver files the reference under that
   index but predicts only from index 0, so FFmpeg's `primary_ref_frame` 1 left every second frame without a reference;
   and it writes `ref_frame_idx` and `primary_ref_frame` into the frame header from the values the frame was encoded
   with, because AMD reports zeros for the first and nothing for the second. Not covered: widths that are not a multiple
-  of 64 (1366, 1440, 1680) are still refused, because Mesa pads surface width only to 2; AV1 VA-API decode is untested
-  (VA-API decode is blank in general); and FFmpeg's own sequence header in the Matroska `av1C` still says 1080 lines
+  of 64 (1366, 1440, 1680) are still refused, because Mesa pads surface width only to 2; and FFmpeg's own sequence header in the Matroska `av1C` still says 1080 lines
   while the stream's in-band header says 1088 (dav1d follows the in-band one). Details in `docs/spec-changes.md`. Most programs reach video hardware on Linux through
   VA-API, not D3D12, so the desktop's patched Mesa build also builds Mesa's VA-API driver, and at boot (when `/dev/dxg`
   exists) the guest loads `vgem` for a render node and links libva's `vgem_drv_video.so` to that driver, as WSL does. On

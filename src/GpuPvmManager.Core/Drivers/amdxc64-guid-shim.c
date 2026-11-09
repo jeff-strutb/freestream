@@ -8,9 +8,9 @@
 // already has libstdc++ in its global scope. Without it the driver has no encoder and reports no encode, so this makes
 // libstdc++ global before the driver starts.
 //
-// This wraps the driver's video GetCaps and converts those requests in both directions. The layouts come from the
-// structures in d3d12video.h. It reads the first decode profile the driver reports and stops converting if the driver
-// already uses the standard layout.
+// This wraps the driver's video GetCaps and converts those requests in both directions, and rewrites the decode profile
+// GUID in the arguments of the decoder and decoder heap entries. The layouts come from the structures in d3d12video.h. It reads the first decode profile the driver reports and stops converting if the driver already uses
+// the standard layout.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdint.h>
@@ -246,12 +246,55 @@ static HRESULT wrapped_adapter_caps(void *adapter, uint32_t *what, void *a3, voi
     return hr;
 }
 
+// The video table's decoder entries (1 private decoder size, 2 create decoder, 4 private decoder heap size, 5 create
+// decoder heap) take arguments that start with NodeMask and the decode configuration: the profile GUID at byte 4, the
+// encryption GUID at byte 20, the interlace type at byte 36, then the rest (the heap's size, format, frame rate, bit rate
+// and picture count). Unlike the GetCaps structures, the driver reads all of these fields at the runtime's offsets
+// (disassembly of its heap create, 2026-11-09). But it identifies the profile by handing a pointer to byte 4 to its
+// profile lookup, which compares 24 bytes against its own wide GUIDs; given the runtime's 16-byte GUID it fails, the
+// decoder is made for no codec without an error, and every decoded frame comes back all zeros. The driver keeps bytes
+// 4..36 and looks the profile up again on every frame. So the profile is rewritten in place as a wide GUID (bytes 4..28)
+// and every other field stays where it is. That overwrites the first 8 bytes of the encryption GUID, which the driver
+// never reads: its code holds that GUID only to write it into GetCaps answers. Measured: with this rewrite the lookups
+// at decoder create, heap create and each frame return H.264, and the decoded frame is no longer zeros.
+enum { DECODER_SIZE = 1, DECODER_CREATE = 2, DECODER_HEAP_SIZE = 4, DECODER_HEAP_CREATE = 5, DECODER_ENTRIES = 6 };
+// The configuration is 40 bytes; the largest argument structure (the heap's) ends 28 bytes later. Copy a margin past it.
+enum { PROFILE_AT = 4, DECODER_ARGS = 128 };
+typedef uint64_t (*config_fn)(void *, const void *, void *, void *);
+static config_fn real_config[DECODER_ENTRIES];
+
+// Returns whatever the driver's entry returns (a size or an HRESULT) unchanged.
+static uint64_t call_config(int entry, void *device, const void *args, void *a3, void *a4) {
+    if (wide_guids != 1 || !args) return real_config[entry](device, args, a3, a4);
+    uint8_t copy[DECODER_ARGS];
+    memcpy(copy, args, sizeof copy);
+    guid_to_wide((const uint8_t *)args + PROFILE_AT, copy + PROFILE_AT);
+    return real_config[entry](device, copy, a3, a4);
+}
+static uint64_t wrapped_decoder_size(void *d, const void *p, void *a3, void *a4) { return call_config(DECODER_SIZE, d, p, a3, a4); }
+static uint64_t wrapped_decoder_create(void *d, const void *p, void *a3, void *a4) { return call_config(DECODER_CREATE, d, p, a3, a4); }
+static uint64_t wrapped_heap_size(void *d, const void *p, void *a3, void *a4) { return call_config(DECODER_HEAP_SIZE, d, p, a3, a4); }
+static uint64_t wrapped_heap_create(void *d, const void *p, void *a3, void *a4) { return call_config(DECODER_HEAP_CREATE, d, p, a3, a4); }
+
+static void wrap_entry(void **table, int entry, void *wrapper) {
+    if (table[entry] && table[entry] != wrapper) {
+        real_config[entry] = (config_fn)table[entry];
+        table[entry] = wrapper;
+    }
+}
+
 static HRESULT wrapped_fill(void *adapter, long id, void **table, long size, long r8, long r9) {
     const HRESULT hr = real_fill(adapter, id, table, size, r8, r9);
     if (hr >= 0 && id == TABLE_VIDEO && table && size >= 8 && table[0] != (void *)wrapped_get_caps) {
         real_get_caps = (get_caps_fn)table[0];
         table[0] = (void *)wrapped_get_caps;
         if (log_on) fprintf(stderr, "gpupvm-shim: wrapped video GetCaps\n");
+    }
+    if (hr >= 0 && id == TABLE_VIDEO && table && size >= (long)(DECODER_ENTRIES * sizeof(void *))) {
+        wrap_entry(table, DECODER_SIZE, (void *)wrapped_decoder_size);
+        wrap_entry(table, DECODER_CREATE, (void *)wrapped_decoder_create);
+        wrap_entry(table, DECODER_HEAP_SIZE, (void *)wrapped_heap_size);
+        wrap_entry(table, DECODER_HEAP_CREATE, (void *)wrapped_heap_create);
     }
     return hr;
 }

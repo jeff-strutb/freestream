@@ -306,7 +306,20 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
      omits PRIMARY_REF_FRAME. The patch uses post-encode values only where the caps flag is set, and clears
      REFERENCE_INDICES for vendor 0x1002.
   Ruled out on the way, by measurement: the GPU-P shim (it converts only decode caps), the DPB array slice, the picture
-  index, and frame-end CDF updates. Not covered: widths that are not a multiple of 64; AV1 VA-API decode.
+  index, and frame-end CDF updates. Not covered: widths that are not a multiple of 64.
+  VA-API decode fixed (2026-11-09, shim rebuilt and installed on the 7900 XTX guest): VA-API decode now matches software
+  decode exactly on all 30 frames of libx264, h264_vaapi, libx265 and av1_vaapi streams (PSNR 99, identical). Cause, from
+  disassembly of amdxc64.real.so: the video table's decoder entries (1, 2, 4, 5) read their arguments at the runtime's
+  offsets (the heap create at +0xc42850 copies the GUIDs from bytes 4 and 20 and reads width, height, format and picture
+  count at 40, 44, 48 and 64), but identify the codec by passing byte 4 to the profile lookup at +0xc43860, which
+  compares three 8-byte words against AMD's 24-byte GUIDs. With the runtime's 16-byte GUID every lookup returned
+  E_INVALIDARG and profile code 0xD, at decoder create (+0xc3d973), heap create (+0xc42795) and on every frame
+  (+0xc3adcb), so the decoder decoded nothing. The shim now copies those arguments and rewrites bytes 4..28 as the wide
+  GUID, leaving every field at its offset; that overwrites the start of the encryption GUID, which the driver never
+  reads (its only code reference writes it into a caps answer, at +0xc44a21). A first attempt converted the whole block
+  to the GetCaps layout; the heap then read the width as the picture count and asked the host for 2.4 GB, which the host
+  refused (seen as STATUS_BUFFER_TOO_SMALL, because dxgkrnl reports a short host reply as -EOVERFLOW). Still failing:
+  decoding hevc_vaapi's own non-conformant stream (see above) now removes the device instead of crashing.
   Correction (2026-11-08): the earlier "decodes through VA-API" results only meant FFmpeg exited 0. Measured raw against
   raw by frame index (raw testsrc2 source, encode, decode to raw yuv420p, PSNR per frame; comparing against a lavfi source
   misleads, because Matroska's 1 ms timestamps make the PSNR filter pair every third frame with the wrong source frame):
