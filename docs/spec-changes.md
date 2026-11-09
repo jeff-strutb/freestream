@@ -286,6 +286,27 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   frame size in its headers and picture parameters, and Mesa uses that as the encode resolution without checking the
   driver's multiples, so the driver refuses it. Encoding 1088 lines while the frame header says 1080 would decode wrong
   at the bottom edge, so the fix (code the aligned size and signal 1080 as the render size) hasn't been designed yet.
+  AV1 VA-API encode fixed (2026-11-09, Mesa 26.0.8 patch rebuilt on the 7900 XTX guest, 30 frames of 1080p testsrc2,
+  raw against raw by frame index): 57.89–60.78 dB, mean 58.2, every inter frame about 65 KB, dav1d decodes with no
+  warnings. Three causes, each found from evidence:
+  1. Size. Mesa set the encode size from the VA surface's own size (1920×1080, `srcTexture->width/height` in
+     `d3d12_video_encoder_reconfigure_session`) although Mesa allocates the texture with its height rounded up to 16
+     (1088, read under gdb). The patch codes the texture's allocated size for AV1 and asks the tiles caps at that size;
+     Mesa already writes the picture's 1080 as the render size.
+  2. Prediction. A standalone D3D12 AV1 encode probe (no Mesa) reproduced the failure: an inter frame referencing an
+     inter frame came out larger than the key frame (1,579,915 bytes against 306,612). Tracing into AMD's driver showed
+     why: amdxc64 builds the per-frame instruction for libamdenc64's `ECAV1LLERecordEncodeInstruction` with the reference
+     picture filed under the index `PrimaryRefFrame` names, and the single-reference encoder predicts only from index 0
+     (LAST). FFmpeg sends `primary_ref_frame` 1 on every second frame (all seven `ref_frame_idx` entries equal), leaving
+     index 0 empty. Measured: the same picture referenced with primary 0 gave 156,955 / 26,467 / 13,012 bytes for
+     frames 1–3; with FFmpeg's values 156,955 / 1,579,915 / 633,390. The patch hands the driver the lowest index whose
+     `ref_frame_idx` names the same slot as the app's primary, which loads the same state in any decoder.
+  3. Header. Mesa wrote `ref_frame_idx` and `primary_ref_frame` from the driver's post-encode values unconditionally.
+     AMD advertises `PostEncodeValuesFlags` 0x137: it includes REFERENCE_INDICES but returns zeros for every frame, and
+     omits PRIMARY_REF_FRAME. The patch uses post-encode values only where the caps flag is set, and clears
+     REFERENCE_INDICES for vendor 0x1002.
+  Ruled out on the way, by measurement: the GPU-P shim (it converts only decode caps), the DPB array slice, the picture
+  index, and frame-end CDF updates. Not covered: widths that are not a multiple of 64; AV1 VA-API decode.
   Correction (2026-11-08): the earlier "decodes through VA-API" results only meant FFmpeg exited 0. Measured raw against
   raw by frame index (raw testsrc2 source, encode, decode to raw yuv420p, PSNR per frame; comparing against a lavfi source
   misleads, because Matroska's 1 ms timestamps make the PSNR filter pair every third frame with the wrong source frame):
