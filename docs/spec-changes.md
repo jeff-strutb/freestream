@@ -252,6 +252,33 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   the H.264 P-frame path, whose earlier Close failure was most likely the reference-only requirement but hasn't been
   re-run. The driver's encode statistics read zero, and the adapter's protected session type comes back empty, which the
   runtime turns down for a default.
+- [ ] VA-API on the GPU in partitioned Linux guests, so programs that use video through VA-API (FFmpeg, GStreamer,
+  browsers) need no D3D12 knowledge (Jeff, 2026-11-08: "we can't rely on apps knowing about d3d12"). Run 2026-11-08 on
+  192.168.1.25 (Ubuntu 26.04, kernel 7.0, mutter 50.1, 7900 XTX) with the desktop build script generated from the
+  compiled code, run by hand with sudo (not through the app's New VM path): Mesa rebuilt with VA on, and plain
+  `vainfo --display drm --device /dev/dri/renderD128`, nothing set, opened `vgem_drv_video.so` and reported "Mesa Gallium
+  driver 26.0.8 for D3D12 (AMD Radeon RX 7900 XTX)" with encode (EncSlice) for H.264 Constrained Baseline/Main/High, HEVC
+  Main/Main10 and AV1 Profile 0, decode for those and VP9 0/2, and video processing. The desktop still renders on D3D12.
+  The first run's udev rule (`DRIVERS=="vgem"`) never matched, because on kernel 7.0 vgem's parent is a faux device
+  with no driver: the running gnome-shell hotplugged vgem's card and render nodes as secondary GPUs, both failed, it
+  logged "g_close(fd:0) failed with EBADF" and from then on failed every frame ("Failed to query buffer age",
+  "Failed to lock front buffer on /dev/dri/card1"). mutter 50's source checks the tag at startup and on hotplug for
+  both node types, so the rule now matches `KERNELS=="vgem"`. After setup with it and a reboot, both nodes carry the tag,
+  gnome-shell logged "Ignoring DRM device '/dev/dri/card0'" and chose card1, the greeter is up, no front-buffer errors,
+  and `vainfo` gives the same list. Not verified: an actual VA-API encode or decode (listing a profile isn't encoding;
+  HEVC is listed although AMD's driver refused HEVC encoder creation through D3D12 above, so expect HEVC encode to fail
+  in use); hot-loading vgem under a running session with the fixed rule (only the boot path ran with it); the greeter
+  seen on screen (from logs only); Debian 13. What was found first (read-only): the only DRM device is Hyper-V's
+  card1, which has no render node; `vainfo` fails (`va_openDriver() returns 2`). From Mesa 26.x and libva 2.24 source: on a
+  vgem render node libva asks for `vgem_drv_video.so` (it maps vgem to d3d12 only when uname says WSL); Mesa's VA driver
+  sends a vgem fd to `vl_vgem_drm_screen_create`, which calls `sw_screen_create`, and stock Mesa then picks llvmpipe
+  unless GALLIUM_DRIVER is set, while the desktop patch already puts D3D12 first. So the desktop build now also builds
+  Mesa's VA driver (`-Dgallium-va=enabled -Dvideo-codecs=all`, plus libva-dev), and rebuilds an existing install that has
+  none; the boot service, when /dev/dxg exists, loads vgem and links `vgem_drv_video.so` to the patched Mesa's
+  `d3d12_drv_video.so` (and removes the link when the GPU is gone). vgem has no display, so a udev rule tags it
+  `mutter-device-ignore`, and the user who runs setup is added to the render group so programs outside their desktop
+  session can open the node. Debian 13's Mesa 25.0.7 takes the same flags untried. The guest diagnostics now report
+  vgem, the link and `vainfo` per render node.
 - [ ] Windows guests with Secure Boot off through the full deploy and GPU driver copy. New VM now starts the VM, waits over
   PowerShell Direct for `IMAGE_STATE_COMPLETE` (Microsoft's documented state for specialize and oobeSystem having finished),
   then checks the adapter, the host driver recorded in the guest's manifest, and Direct3D through dxdiag. A first start that doesn't finish within 30 minutes, or a GPU that isn't working

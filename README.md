@@ -122,6 +122,14 @@ Open items that future work should be aware of. Fuller detail, with what has and
   encoding, so these belong to the caller; Remote Codec's own codec negotiation lives in a separate repo and hasn't been
   checked against them. The earlier H.264 P-frame failure was most likely requirement 4 (a plain reconstructed picture),
   but it hasn't been re-run.
+- **VA-API comes up on the GPU; no VA-API encode has been run yet.** Most programs reach video hardware on Linux through
+  VA-API, not D3D12, so the desktop's patched Mesa build also builds Mesa's VA-API driver, and at boot (when `/dev/dxg`
+  exists) the guest loads `vgem` for a render node and links libva's `vgem_drv_video.so` to that driver, as WSL does. On
+  a 7900 XTX guest, with the setup script run by hand (not yet through New VM), plain `vainfo` on `/dev/dri/renderD128`
+  with nothing set reports Mesa's D3D12 driver on the GPU with H.264, HEVC and AV1 encode and decode, and the login
+  screen still comes up after a reboot (GNOME is told by a udev rule to ignore `vgem`). Not verified: a real VA-API
+  encode or decode; HEVC is listed but AMD's driver refuses HEVC encoders, so it will most likely fail in use. Details
+  in `docs/spec-changes.md`.
 - **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
   command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
   (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is

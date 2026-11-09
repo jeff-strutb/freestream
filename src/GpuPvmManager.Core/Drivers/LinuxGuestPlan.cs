@@ -233,6 +233,16 @@ public static class LinuxGuestPlan
     public const string MesaDesktopConf = "/etc/ld.so.conf.d/00-gpupvm-mesa.conf";
     public const string DesktopBuildLog = "/var/log/gpupvm-desktop.log";
 
+    /// <summary>The patched Mesa's VA-API driver (Mesa installs it into libdir/dri).</summary>
+    public const string MesaDesktopVa = MesaDesktopLib + "/dri/d3d12_drv_video.so";
+
+    /// <summary>
+    /// Where libva looks for the driver of a vgem render node. libva names a VA driver after the DRM driver unless it knows
+    /// better, and it maps vgem to d3d12 only on WSL (it checks uname), so on a VM a vgem node asks for vgem_drv_video.so.
+    /// Pointing that at the patched Mesa's VA driver gives every VA-API program the GPU with nothing set.
+    /// </summary>
+    public const string VaDriverLink = "/usr/lib/x86_64-linux-gnu/dri/vgem_drv_video.so";
+
     /// <summary>
     /// The patch that lets a compositor, and so the login screen and the whole desktop, render on D3D12. Stock Mesa can't:
     /// D3D12 reports no dmabuf export, so GBM gives a compositor dumb buffers with nothing to render into. The patch
@@ -256,11 +266,15 @@ public static class LinuxGuestPlan
     /// without a GPU it could only fall back to softpipe, so a VM whose GPU was removed goes back to the stock Mesa and its
     /// login screen keeps working. Proven through New VM on Ubuntu 26.04.1 with Mesa 26.0.8; Debian 13's Mesa 25.0.7 has a
     /// port that hasn't run. A Mesa with no patch stops here and setup says so. Reads its patch from /var/tmp/gpupvm.
+    /// The same build is meant to carry Mesa's VA-API driver, which the boot service hands to libva for a vgem render node,
+    /// so VA-API programs reach the video engines through D3D12 with nothing set. Not yet run: worked out from Mesa 26.x
+    /// and libva 2.24 source and the guest's installed files, not built or tried on a guest.
     /// </summary>
     public static string? BuildDesktop(LinuxFamily f) => f == LinuxFamily.Debian ? DesktopBuildScript.Replace("\r\n", "\n", StringComparison.Ordinal) : null;
 
     private const string DesktopBuildDependencies = DznBuildDependencies +
-        " libglvnd-dev libxxf86vm-dev libxcb-glx0-dev libxcb-dri2-0-dev libxext-dev libxfixes-dev libwayland-egl-backend-dev x11proto-dev";
+        " libglvnd-dev libxxf86vm-dev libxcb-glx0-dev libxcb-dri2-0-dev libxext-dev libxfixes-dev libwayland-egl-backend-dev x11proto-dev" +
+        " libva-dev";
 
     private const string DesktopBuildScript = $$"""
         #!/bin/bash
@@ -303,7 +317,7 @@ public static class LinuxGuestPlan
           meson setup build --prefix={{MesaDesktopDir}} --libdir=lib/x86_64-linux-gnu --buildtype=release \
             -Dgallium-drivers=d3d12,softpipe -Dvulkan-drivers= -Dplatforms=x11,wayland \
             -Dllvm=disabled -Dglx=dri -Degl=enabled -Dgbm=enabled -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Dglvnd=enabled \
-            -Dvideo-codecs= -Dvulkan-layers= -Dmicrosoft-clc=disabled -Dgallium-va=disabled
+            -Dvideo-codecs=all -Dvulkan-layers= -Dmicrosoft-clc=disabled -Dgallium-va=enabled
 
           echo '=== compile'
           ninja -C build
@@ -312,9 +326,24 @@ public static class LinuxGuestPlan
           rm -rf {{MesaDesktopDir}}
           ninja -C build install
           test -f {{MesaDesktopLib}}/libgbm.so.1
+          test -e {{MesaDesktopVa}}
         }
 
-        if [ ! -f {{MesaDesktopLib}}/libgbm.so.1 ]; then build; fi
+        # A build from before VA-API was added has no VA driver, so it's rebuilt once.
+        if [ ! -f {{MesaDesktopLib}}/libgbm.so.1 ] || [ ! -e {{MesaDesktopVa}} ]; then build; fi
+
+        # VA-API. Hyper-V's DRM device has no render node and no video, so VA-API programs find nothing. vgem gives them a
+        # render node; Mesa's VA driver sees a vgem device and opens the GPU through D3D12 (the patch's driver order puts
+        # D3D12 first), as WSL does. vgem has no display, so GNOME is told to leave it alone: a running gnome-shell that
+        # hotplugs vgem's card and render nodes as secondary GPUs fails both, closes a wrong descriptor and stops drawing
+        # (seen on Ubuntu 26.04, mutter 50.1). vgem's parent is a faux device on kernel 7.0 and a platform device before,
+        # with no driver to match on, so the rule matches its name; it covers both nodes. The person signing in gets the
+        # render group, so programs that aren't part of their desktop session can open the node too.
+        cat > /etc/udev/rules.d/61-gpupvm-vgem.rules <<'EOF'
+        SUBSYSTEM=="drm", KERNELS=="vgem", TAG+="mutter-device-ignore"
+        EOF
+        udevadm control --reload || true
+        if [ -n "${SUDO_USER:-}" ] && getent group render >/dev/null; then usermod -aG render "$SUDO_USER"; fi
 
         # A kernel with both Hyper-V display drivers may bind the framebuffer one, which leaves GNOME no DRM device.
         if modinfo hyperv_fb >/dev/null 2>&1 && modinfo hyperv_drm >/dev/null 2>&1; then
@@ -331,6 +360,13 @@ public static class LinuxGuestPlan
             echo {{MesaDesktopLib}} > {{MesaDesktopConf}}
         else
             rm -f {{MesaDesktopConf}}
+        fi
+        # VA-API on the GPU: a vgem render node, and libva's driver for it is the patched Mesa's.
+        if [ -e /dev/dxg ] && [ -e {{MesaDesktopVa}} ]; then
+            modprobe vgem || true
+            ln -sfn {{MesaDesktopVa}} {{VaDriverLink}}
+        elif [ -L {{VaDriverLink}} ]; then
+            rm -f {{VaDriverLink}}
         fi
         ldconfig
         EOF
@@ -436,6 +472,8 @@ public static class LinuxGuestPlan
         "echo '=== rendering'; cat /usr/local/bin/gpu-run 2>&1; " + RendererProbe + "; " + VulkanProbe + "; " +
         $"echo '=== vulkan build'; tail -40 {DznBuildLog} 2>&1; tail -40 {DznMesonLog} 2>&1; " +
         $"echo '=== desktop mesa'; cat {MesaDesktopConf} 2>&1; systemctl is-active gpupvm-mesa-select 2>&1; " + DesktopProbe + $"; tail -40 {DesktopBuildLog} 2>&1; " +
+        $"echo '=== va-api'; lsmod | grep '^vgem'; ls -l {VaDriverLink} 2>&1; " +
+        "for n in /dev/dri/renderD*; do [ -e \"$n\" ] && command -v vainfo >/dev/null && vainfo --display drm --device \"$n\" 2>&1 | grep -a -e 'Driver version' -e VAProfile -e failed | head -30; done; " +
         "echo '=== desktop'; systemctl is-active gdm 2>&1; loginctl list-sessions --no-legend 2>&1; journalctl -b --no-pager -n 40 -t gnome-shell 2>&1; " +
         "echo '=== packages'; grep -a -e ^Start-Date -e ^Commandline /var/log/apt/history.log 2>&1 | cut -c1-160 | tail -30; " +
         "echo '=== crashes'; ls -l /var/crash 2>&1; journalctl -k --no-pager 2>&1 | grep -i ' segfault at ' | tail -20; " +
