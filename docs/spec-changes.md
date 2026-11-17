@@ -350,6 +350,44 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   Both patches now copy the three from the sequence buffer. Measured after the fix: 60 frames at 8 and 20 Mbit/s
   decode through VA-API identically to software decode (41.4 and 49.1 dB mean against the source). CBR with a
   one-frame buffer is approximate: 5.4 and 8.5 Mbit/s on this simple content, +18-21% at 8 Mbit/s on testsrc2.
+  Long encodes (2026-11-16, 7900 XTX guest, FFmpeg 8.0.1): every VA-API encode crashed after about 1000 frames, and
+  Remote Codec's host agent after about 20 s of 60 fps video. The crash was a segfault in libgallium at
+  `d3d12_fence_finish(NULL)`, reached from `d3d12_video_encoder_fence_wait`'s sweep of the in-flight slots: once the
+  process had no file descriptor left, `d3d12_create_fence_raw` returned NULL for a slot's fence, and `encode_bitstream`
+  stored it without a check. The leak was found with an LD_PRELOAD recorder of `eventfd()` and `close()` that keeps the
+  creating stack of every eventfd still open, run on Mesa rebuilt with `-g` (otherwise the same options and patch).
+  Measured: the installed build leaves exactly 1 eventfd open per frame (600 after 600 frames), and every one still open
+  at exit was made at `d3d12_video_enc.cpp:3561`, the frame's last-slice fence, called through
+  `d3d12_video_encoder_encode_bitstream`, the entry point VA-API uses. That wrapper passes `encode_bitstream_impl` a
+  local for the last-slice fence, impl takes a reference into it, and nothing ever released it. Mesa 26.2.4 releases it
+  after the call, and the patch now does the same. Mid-run, the only other open fences are fixed rings: 16 metadata
+  fences, 8 in-flight slot fences and 1 batch fence. The earlier figure of 2 eventfds per H.264 frame didn't reproduce:
+  every run showed 1 per frame (H.264 at 720p and 1080p, paced and unpaced, on the installed build and the rebuilt one),
+  and so did HEVC. The patch also keeps a failed fence from crashing anything. Encoder creation fails if its slot fences
+  can't be made. A frame whose fences can't be made is marked failed, like the encoder's other failures, so
+  `vaEndPicture` returns an error. `sync_completion` and `begin_frame` skip a slot with no fence, and `get_feedback`
+  refuses a NULL feedback fence. Measured after the fix, on the rebuilt Mesa in a user directory (the patch's final
+  source compiles to the same `.text` as the tested build): `h264_vaapi`, `hevc_vaapi` and `av1_vaapi` each encode 12,000 1080p frames with
+  the eventfd count flat at 38–41. They ran under gdb with a breakpoint on every encoder failure path, and none was
+  reached. Their 30-frame bitstreams are byte-identical to the unfixed driver's. VA-API decode of 30-frame `h264_vaapi`,
+  `hevc_vaapi`, `av1_vaapi`, libx264 and libx265 streams is identical to software decode on every frame. Remote Codec's
+  own VA-API encoder (a standalone test of it, 1280×720 HEVC) wrote 3000 of 3000 frames on the fixed build with eventfds
+  flat at 39–41. On the installed, unfixed build it segfaulted after 989 frames with 1016 eventfds open. Unexplained:
+  the first 12,000-frame H.264 run on the fixed build stopped at frame 2945 with `vaEndPicture` "operation failed" (no
+  crash, 40 eventfds open). That was while another session's 120-frame Remote Codec HEVC test encode, on the installed
+  driver, started and ran alongside it. It didn't happen again in 70,000 frames over 9 runs, including runs where
+  `vainfo` opened the adapter 6 times, 6 second FFmpeg encoders ran, or that same Remote Codec HEVC encode ran 6 times,
+  during an unpaced H.264 encode. Its cause is unknown, and whether the unfixed build can fail the same way is also
+  unknown. The new patch applied to pristine Ubuntu source gives exactly the tested tree, and the patch's
+  `d3d12_video_enc.cpp` hunks apply with no offset or fuzz. On the same guest, the current setup script, run by hand
+  with the new patch staged, rebuilt Mesa because the patch's SHA-256 no longer matched the installed build's. These
+  results are measured on that install, loaded as apps load it (through the `vgem` link, with nothing set).
+  `h264_vaapi` and `hevc_vaapi` each encoded 12,000 1080p frames with eventfds flat at 39–41. Remote Codec's
+  encoder wrote 3000 of 3000 frames, with eventfds at 40–41. The 30-frame bitstreams are byte-identical to the tested
+  build's. VA-API decode matched software decode on 30 of 30 frames for all five encoders. `vainfo` and OpenGL still
+  report D3D12 on the 7900 XTX. Debian 13: Mesa 25.0.7's encoder keeps each frame's fence
+  inside its metadata ring and closes the eventfd of each wait straight away, so it has no per-frame leak and this fix
+  doesn't apply.
   Correction (2026-11-08): the earlier "decodes through VA-API" results only meant FFmpeg exited 0. Measured raw against
   raw by frame index (raw testsrc2 source, encode, decode to raw yuv420p, PSNR per frame; comparing against a lavfi source
   misleads, because Matroska's 1 ms timestamps make the PSNR filter pair every third frame with the wrong source frame):

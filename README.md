@@ -148,7 +148,16 @@ Open items that future work should be aware of. Fuller detail, with what has and
   with nothing set reports Mesa's D3D12 driver on the GPU with H.264, HEVC and AV1 encode and decode, and the login
   screen still comes up after a reboot (GNOME is told by a udev rule to ignore `vgem`). `vainfo` listing a profile does
   not mean it works: see the encode and decode results above. Decode was checked only on the streams these
-  encodes produced. Details in `docs/spec-changes.md`.
+  encodes produced. Long encodes no longer crash. Mesa 26.0.8's D3D12 encoder left one fence open per frame, and the
+  eventfd it holds with it, so every VA-API encoder (FFmpeg, Remote Codec) segfaulted after about 1000 frames, when the
+  process reached 1024 open files. The patch releases the fence as Mesa 26.2.4 does, and fails the frame instead of
+  crashing if a fence can't be made. Measured on the 7900 XTX guest: `h264_vaapi`, `hevc_vaapi` and `av1_vaapi` each
+  encoded 12,000 1080p frames with the eventfd count flat at 38–41, and their output is byte-identical to the unfixed
+  driver's. Remote Codec's own encoder wrote 3000 frames where it used to crash at 989. The setup script rebuilds Mesa
+  when the patch changes. Installed that way, the fixed driver passed the same 12,000-frame and 3000-frame runs.
+  One earlier 12,000-frame H.264 run stopped at frame 2945 with an encode error (not a crash); it is
+  unexplained and didn't recur in 70,000 frames. Debian 13's Mesa 25.0.7 encoder has no such leak. Details in
+  `docs/spec-changes.md`.
 - **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
   command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
   (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is

@@ -282,7 +282,31 @@
     print_l0_l1_lists();
 --- a/src/gallium/drivers/d3d12/d3d12_video_enc.cpp
 +++ b/src/gallium/drivers/d3d12/d3d12_video_enc.cpp
-@@ -2872,6 +2872,18 @@
+@@ -214,7 +214,11 @@
+       HRESULT hr = S_OK;
+ 
+       auto &pool_entry = pD3D12Enc->m_inflightResourcesPool[pool_index];
+-      if (!d3d12_fence_finish(pool_entry.m_CompletionFence.get(), timeout_ns))
++      /* A slot has no fence only when d3d12_create_fence_raw returned NULL (with no file descriptor left for its
++       * eventfd, for one), and then encode_bitstream failed the frame before anything was submitted for the slot:
++       * nothing to wait for.
++       */
++      if (pool_entry.m_CompletionFence && !d3d12_fence_finish(pool_entry.m_CompletionFence.get(), timeout_ns))
+          return false;
+ 
+       debug_printf("[d3d12_video_encoder] d3d12_video_encoder_sync_completion - resetting ID3D12CommandAllocator %p...\n",
+@@ -2436,6 +2440,10 @@
+       // Initialize fence for the in flight resource pool slot
+       inputResource.m_CompletionFence.reset(d3d12_create_fence_raw(pD3D12Enc->m_spFence.Get(), CompletionFenceValue));
+       inputResource.m_CompletionFence.reset(d3d12_create_fence_raw(pD3D12Enc->m_spLastSliceFence.Get(), CompletionFenceValue));
++      if (!inputResource.m_CompletionFence) {
++         debug_printf("[d3d12_video_encoder] d3d12_video_encoder_create_command_objects - d3d12_create_fence_raw failed\n");
++         return false;
++      }
+       CompletionFenceValue++;
+    }
+ 
+@@ -2872,6 +2880,18 @@
     D3D12_VIDEO_SAMPLE srcTextureDesc = {};
     srcTextureDesc.Width = srcTexture->width;
     srcTextureDesc.Height = srcTexture->height;
@@ -301,6 +325,73 @@
     srcTextureDesc.Format.Format = d3d12_get_format(srcTexture->buffer_format);
     if(!d3d12_video_encoder_update_current_encoder_config_state(pD3D12Enc, srcTextureDesc, picture)) {
        debug_printf("d3d12_video_encoder_update_current_encoder_config_state failed!\n");
+@@ -2930,7 +2950,9 @@
+       debug_printf("[d3d12_video_encoder] d3d12_video_encoder_begin_frame Waiting for completion of in flight resource sets with previous work for pool index:"
+                    "%" PRIu64 "\n",
+                    (uint64_t)current_pool_index);
+-      d3d12_fence_finish(pD3D12Enc->m_inflightResourcesPool[current_pool_index].m_CompletionFence.get(), OS_TIMEOUT_INFINITE);
++      /* No fence: the slot's last frame failed before submission (see d3d12_video_encoder_sync_completion). */
++      if (pD3D12Enc->m_inflightResourcesPool[current_pool_index].m_CompletionFence)
++         d3d12_fence_finish(pD3D12Enc->m_inflightResourcesPool[current_pool_index].m_CompletionFence.get(), OS_TIMEOUT_INFINITE);
+    }
+ 
+    if (!d3d12_video_encoder_reconfigure_session(pD3D12Enc, target, picture)) {
+@@ -3319,6 +3341,12 @@
+                                              &slice_fences,
+                                              &last_slice_completion_fence,
+                                              feedback);
++   /* As Mesa 26.2.4 does: encode_bitstream_impl takes a reference to the frame's last-slice fence for the caller,
++    * and nothing released this one, so every frame left a fence and its eventfd open: about 1000 frames
++    * reached the usual 1024 open files, and the next d3d12_create_fence_raw returned NULL.
++    */
++   if (last_slice_completion_fence)
++      d3d12_fence_reference((struct d3d12_fence **)&last_slice_completion_fence, NULL);
+ }
+ 
+ void
+@@ -3549,6 +3577,19 @@
+    pD3D12Enc->m_spEncodedFrameMetadata[current_metadata_slot].m_LastSliceFence.reset(d3d12_create_fence_raw(pD3D12Enc->m_spLastSliceFence.Get(), pD3D12Enc->m_LastSliceFenceValue));
+    d3d12_fence_reference((struct d3d12_fence **)last_slice_completion_fence, pD3D12Enc->m_spEncodedFrameMetadata[current_metadata_slot].m_LastSliceFence.get());
+ 
++   /* Each fence holds an eventfd, and d3d12_create_fence_raw returns NULL when it can't make one (no file
++    * descriptor left) or SetEventOnCompletion fails. Fail the frame like any other failure here; sync_completion
++    * and begin_frame then skip a slot's NULL fence, where waiting on it crashed.
++    */
++   if (!pD3D12Enc->m_inflightResourcesPool[d3d12_video_encoder_pool_current_index(pD3D12Enc)].m_CompletionFence ||
++       !pD3D12Enc->m_spEncodedFrameMetadata[current_metadata_slot].m_fence ||
++       !pD3D12Enc->m_spEncodedFrameMetadata[current_metadata_slot].m_LastSliceFence) {
++      debug_printf("[d3d12_video_encoder] d3d12_video_encoder_encode_bitstream_impl - d3d12_create_fence_raw failed\n");
++      pD3D12Enc->m_inflightResourcesPool[d3d12_video_encoder_pool_current_index(pD3D12Enc)].encode_result = PIPE_VIDEO_FEEDBACK_METADATA_ENCODE_FLAG_FAILED;
++      pD3D12Enc->m_spEncodedFrameMetadata[current_metadata_slot].encode_result = PIPE_VIDEO_FEEDBACK_METADATA_ENCODE_FLAG_FAILED;
++      return;
++   }
++
+    pD3D12Enc->m_rgCurrentFrameStateTransitions = {
+       // We take advantage of the promotion/decay rules for buffers like the output bitstream buffers
+       // but for clarity we still specify the transitions of buffers (e.g metadata opaque) used between
+@@ -4467,12 +4508,19 @@
+    struct d3d12_video_encoder *pD3D12Enc = (struct d3d12_video_encoder *) codec;
+    assert(pD3D12Enc);
+ 
+-   struct d3d12_fence *feedback_fence = (struct d3d12_fence *) feedback;
+-   uint64_t requested_metadata_fence = feedback_fence->value;
+-
+    struct pipe_enc_feedback_metadata opt_metadata;
+    memset(&opt_metadata, 0, sizeof(opt_metadata));
+ 
++   /* NULL when encode_bitstream couldn't make the frame's fence: that frame failed. */
++   struct d3d12_fence *feedback_fence = (struct d3d12_fence *) feedback;
++   if (!feedback_fence) {
++      opt_metadata.encode_result = PIPE_VIDEO_FEEDBACK_METADATA_ENCODE_FLAG_FAILED;
++      if (pMetadata)
++         *pMetadata = opt_metadata;
++      return;
++   }
++   uint64_t requested_metadata_fence = feedback_fence->value;
++
+ #ifdef MESA_DEBUG
+    HRESULT hr = pD3D12Enc->m_pD3D12Screen->dev->GetDeviceRemovedReason();
+    if (hr != S_OK) {
 --- a/src/gallium/drivers/d3d12/d3d12_video_enc_av1.cpp
 +++ b/src/gallium/drivers/d3d12/d3d12_video_enc_av1.cpp
 @@ -577,8 +577,14 @@
