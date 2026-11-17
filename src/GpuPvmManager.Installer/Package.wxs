@@ -26,7 +26,7 @@
                 Description="Create and maintain GPU-P virtual machines"
                 Target="[INSTALLFOLDER]GpuPvmManager.exe"
                 WorkingDirectory="INSTALLFOLDER" />
-      <RegistryValue Root="HKLM" Key="Software\StrutB\GpuPvmManager" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+      <RegistryValue Root="HKCU" Key="Software\StrutB\GpuPvmManager" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
     <Feature Id="Main" Title="GPU-P VM Manager" Level="1">
