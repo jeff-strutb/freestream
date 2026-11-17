@@ -377,8 +377,12 @@ gnome-shell can't lock a front buffer on that display. Setup sets it in interact
   crash, 40 eventfds open). That was while another session's 120-frame Remote Codec HEVC test encode, on the installed
   driver, started and ran alongside it. It didn't happen again in 70,000 frames over 9 runs, including runs where
   `vainfo` opened the adapter 6 times, 6 second FFmpeg encoders ran, or that same Remote Codec HEVC encode ran 6 times,
-  during an unpaced H.264 encode. Its cause is unknown, and whether the unfixed build can fail the same way is also
-  unknown. The new patch applied to pristine Ubuntu source gives exactly the tested tree, and the patch's
+  during an unpaced H.264 encode. Its cause is unknown. The unfixed driver does fail frames this way: Remote Codec's
+  own encoder logged the same `vaEndPicture` "operation failed" 27 times on that guest on Nov 12 and 16, all before
+  the fixed driver was installed, mostly within seconds of a session opening. Whether that is the same cause as frame
+  2945 is unknown. After the install, Remote Codec's encoder-capacity probe hit it once, on HEVC 3840×2160, while
+  another Remote Codec process was encoding. The probe's own workload (random 16×16 blocks, about 50 Mbit/s, two
+  frames in flight) didn't reproduce it in 5 runs alone or in 10 runs with a second process encoding. The new patch applied to pristine Ubuntu source gives exactly the tested tree, and the patch's
   `d3d12_video_enc.cpp` hunks apply with no offset or fuzz. On the same guest, the current setup script, run by hand
   with the new patch staged, rebuilt Mesa because the patch's SHA-256 no longer matched the installed build's. These
   results are measured on that install, loaded as apps load it (through the `vgem` link, with nothing set).
