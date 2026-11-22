@@ -158,6 +158,21 @@ Open items that future work should be aware of. Fuller detail, with what has and
   One earlier 12,000-frame H.264 run stopped at frame 2945 with an encode error (not a crash); it is
   unexplained and didn't recur in 70,000 frames. Debian 13's Mesa 25.0.7 encoder has no such leak. Details in
   `docs/spec-changes.md`.
+- **GL and VA-API share NV12 pictures on the render node.** Before, no buffer from GBM or VA could be handed between
+  APIs or processes on a GPU-P guest: on the vgem render node the KMS patch swapped the D3D12 shared heap for a KMS dumb
+  buffer, which a render node can't create, so exports returned nothing and imports had nothing to open. Now, on a
+  render node only, shared resources keep their D3D12 shared heap and export a D3D12 shared handle as the dmabuf fd,
+  with each plane's real pitch and offset. EGL imports a plane of it on its own, and VA imports it as one NV12
+  object. The compositor's card-node path is unchanged. GBM has no NV12 on any driver, so VA allocates the picture
+  and exports it; EGL draws into its planes and VA encodes the same surface. That is how Remote Codec's packed 4:4:4
+  works on these guests. On the 7900 XTX guest (.25), with the build loaded through `LD_LIBRARY_PATH`, GL drew a
+  pattern that VA read back exactly. Remote Codec's 4:4:4 sessions encoded H.264 and HEVC at 1080p and 1440p, and
+  the decoded views matched its CPU reference at 48-54 dB. Two related fixes: a refused import of the wrong height
+  now returns an error instead of crashing, and exported fds report `DRM_FORMAT_MOD_INVALID` instead of all-ones,
+  which EGL refused. An importer still has to take the row count from the chroma offset divided by the pitch, since
+  d3d12 rounds NV12 rows up to 16. Not yet run: the build installed system-wide (`/opt/mesa-gpupvm`) and a live
+  Remote Codec host session on it, or a Wayland client in a desktop session. Details in
+  `docs/d3d12-dmabuf-import-root-cause.md`.
 - **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
   command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
   (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is

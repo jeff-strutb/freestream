@@ -123,7 +123,10 @@ Problems found during that run:
   the pitch.
 
 The test above was extended to check both fixes, and passes against the rebuilt driver: the exported modifier is
-`DRM_FORMAT_MOD_INVALID`, and a 1080-row import of the 1088-row picture returns an error.
+`DRM_FORMAT_MOD_INVALID`, and a 1080-row import of the 1088-row picture returns an error. Remote Codec's probe was
+run again against the rebuilt driver (790cc8f): H.264 and HEVC at 1080p/150 Mbps gave the same results as before
+(recombined chroma 42.7-42.8 dB, 2.3-2.6 ms a frame to pack and start the encode), and its encoder reports packed
+4:4:4 available for both codecs.
 
 Not yet run:
 
