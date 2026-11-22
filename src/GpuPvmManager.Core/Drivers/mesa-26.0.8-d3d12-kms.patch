@@ -16,31 +16,41 @@
           return screen;
 --- a/src/gallium/include/frontend/sw_winsys.h
 +++ b/src/gallium/include/frontend/sw_winsys.h
-@@ -95,6 +95,11 @@
+@@ -94,6 +94,17 @@ struct sw_winsys
+                             const void *front_private,
                              unsigned *stride );
  
-    /**
++   /**
 +    * Display targets are dumb buffers on a KMS device, which a compositor can scan out.
 +    */
 +   bool kms;
 +
 +   /**
++    * The winsys is on a DRM render node, where dumb buffers can't be created. Shared resources are then
++    * D3D12 shared handles, which the driver exports and imports as dmabuf file descriptors.
++    */
++   bool render_node;
++
+    /**
      * Used to implement texture_from_handle.
      */
-    struct sw_displaytarget *
 --- a/src/gallium/winsys/sw/kms-dri/kms_dri_sw_winsys.c
 +++ b/src/gallium/winsys/sw/kms-dri/kms_dri_sw_winsys.c
-@@ -574,6 +574,7 @@
+@@ -574,6 +574,11 @@ kms_dri_create_winsys(int fd)
     list_inithead(&ws->bo_list);
  
     ws->base.destroy = kms_destroy_sw_winsys;
-+   ws->base.kms = true;
++   /* Only a primary node can create the dumb buffers a display target needs; a render node refuses them
++    * (DRM_IOCTL_MODE_CREATE_DUMB is not a render ioctl), so there the driver shares its own resources instead.
++    */
++   ws->base.render_node = drmGetNodeTypeFromFd(fd) == DRM_NODE_RENDER;
++   ws->base.kms = !ws->base.render_node;
  
     ws->base.get_fd = kms_sw_winsys_get_fd;
  
 --- a/src/gallium/drivers/d3d12/d3d12_resource.cpp
 +++ b/src/gallium/drivers/d3d12/d3d12_resource.cpp
-@@ -304,7 +304,14 @@
+@@ -304,7 +304,14 @@ init_texture(struct d3d12_screen *screen,
        }
     }
  
@@ -56,7 +66,7 @@
        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
  
     HRESULT hres = E_FAIL;
-@@ -354,7 +361,7 @@
+@@ -354,7 +361,7 @@ init_texture(struct d3d12_screen *screen,
              D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT : D3D12_HEAP_FLAG_NONE;
           init_residency = screen->support_create_not_resident ? d3d12_evicted : d3d12_resident;
  
@@ -65,7 +75,7 @@
              heap_flags |= D3D12_HEAP_FLAG_SHARED;
  
           hres = screen->dev10->CreateCommittedResource3(&heap_pris,
-@@ -385,7 +392,7 @@
+@@ -385,7 +392,7 @@ init_texture(struct d3d12_screen *screen,
              D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT : D3D12_HEAP_FLAG_NONE;
           init_residency = screen->support_create_not_resident ? d3d12_evicted : d3d12_resident;
  
@@ -74,7 +84,7 @@
              heap_flags |= D3D12_HEAP_FLAG_SHARED;
  
           hres = screen->dev->CreateCommittedResource(&heap_pris,
-@@ -400,7 +407,7 @@
+@@ -400,7 +407,7 @@ init_texture(struct d3d12_screen *screen,
     if (FAILED(hres))
        return false;
  
@@ -83,18 +93,132 @@
        struct sw_winsys *winsys = screen->winsys;
        if (winsys->is_displaytarget_format_supported(winsys, res->base.b.bind, res->base.b.format)) {
           res->dt = winsys->displaytarget_create(screen->winsys,
-@@ -824,6 +831,11 @@
- {
+@@ -644,6 +651,41 @@ d3d12_resource_from_handle(struct pipe_screen *pscreen,
+    res->base.b.screen = pscreen;
+    incoming_res_desc = GetDesc(d3d12_res);
+ 
++   /* On a render node, EGL imports each plane of a dmabuf on its own: a one-plane format (R8, GR88) at a byte
++    * offset into the object. When the object is a planar resource (NV12), the offset names the plane: it is the
++    * offset d3d12_resource_get_handle reports for that plane. Import it as that plane of the resource, the way
++    * the VA frontend asks for a plane (the resource's format, with the plane's index).
++    */
++   if (screen->winsys && screen->winsys->render_node && handle->type == WINSYS_HANDLE_TYPE_FD && templ &&
++       handle->format == templ->format && util_format_get_num_planes(templ->format) == 1) {
++      const enum pipe_format overall = d3d12_get_pipe_format(incoming_res_desc.Format);
++      const unsigned num_planes = overall == PIPE_FORMAT_NONE ? 1 : util_format_get_num_planes(overall);
++      if (num_planes > 1) {
++         D3D12_RESOURCE_DESC plane_desc = incoming_res_desc;
++         plane_desc.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
++         /* Footprints from subresource 0, so each offset is from the start of the resource. */
++         const unsigned per_plane = plane_desc.MipLevels * plane_desc.DepthOrArraySize;
++         D3D12_PLACED_SUBRESOURCE_FOOTPRINT layouts[16] = {};
++         if (per_plane * num_planes <= ARRAY_SIZE(layouts))
++            screen->dev->GetCopyableFootprints(&plane_desc, 0, per_plane * num_planes, 0, layouts, nullptr, nullptr, nullptr);
++         bool found = false;
++         for (unsigned plane = 0; plane < num_planes && !found && per_plane * num_planes <= ARRAY_SIZE(layouts); plane++) {
++            if (util_format_get_plane_format(overall, plane) != templ->format)
++               continue;
++            if (layouts[plane * per_plane].Offset == handle->offset) {
++               handle->plane = plane;
++               handle->format = overall;
++               found = true;
++            }
++         }
++         if (!found) {
++            debug_printf("d3d12: Importing a %s plane at offset %u: the %s resource has no such plane\n",
++                         util_format_name(templ->format), handle->offset, util_format_name(overall));
++            goto invalid;
++         }
++      }
++   }
++
+    /* Get a description for this plane */
+    if (templ && handle->format != templ->format) {
+       unsigned subresource = handle->plane * incoming_res_desc.MipLevels * incoming_res_desc.DepthOrArraySize;
+@@ -815,6 +857,33 @@ invalid:
+    return NULL;
+ }
+ 
++#ifndef _WIN32
++/* On a render node, where a dmabuf fd is a D3D12 shared handle naming the whole resource: a plane's pitch and its
++ * byte offset from the start of the resource, as the GPU lays them out (the copyable footprints from subresource 0),
++ * and the resource's size. d3d12_resource_from_handle finds a plane by this offset.
++ */
++static bool
++d3d12_resource_shared_plane_layout(struct d3d12_screen *screen, struct d3d12_resource *res,
++                                   unsigned *stride, unsigned *offset, uint64_t *size)
++{
++   if (!screen->winsys || !screen->winsys->render_node || res->base.b.target == PIPE_BUFFER)
++      return false;
++   D3D12_RESOURCE_DESC desc = GetDesc(d3d12_resource_resource(res));
++   desc.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
++   const unsigned per_plane = desc.MipLevels * desc.DepthOrArraySize;
++   const unsigned num_planes = util_format_get_num_planes(res->overall_format);
++   D3D12_PLACED_SUBRESOURCE_FOOTPRINT layouts[16] = {};
++   UINT64 total = 0;
++   if (per_plane * num_planes > ARRAY_SIZE(layouts))
++      return false;
++   screen->dev->GetCopyableFootprints(&desc, 0, per_plane * num_planes, 0, layouts, nullptr, nullptr, &total);
++   *stride = layouts[res->plane_slice * per_plane].Footprint.RowPitch;
++   *offset = static_cast<unsigned>(layouts[res->plane_slice * per_plane].Offset);
++   *size = total;
++   return true;
++}
++#endif
++
+ static bool
+ d3d12_resource_get_handle(struct pipe_screen *pscreen,
+                           struct pipe_context *pcontext,
+@@ -825,6 +894,11 @@ d3d12_resource_get_handle(struct pipe_screen *pscreen,
     struct d3d12_resource *res = d3d12_resource(pres);
     struct d3d12_screen *screen = d3d12_screen(pscreen);
-+
+ 
 +   /* What a KMS compositor scans out is the dumb buffer, not the texture. */
 +   if (screen->winsys && screen->winsys->kms && res->dt &&
 +       (handle->type == WINSYS_HANDLE_TYPE_KMS || handle->type == WINSYS_HANDLE_TYPE_FD))
 +      return screen->winsys->displaytarget_get_handle(screen->winsys, res->dt, handle);
- 
++
     switch (handle->type) {
     case WINSYS_HANDLE_TYPE_D3D12_RES:
+       handle->com_obj = d3d12_resource_resource(res);
+@@ -847,6 +921,10 @@ d3d12_resource_get_handle(struct pipe_screen *pscreen,
+ #endif
+       handle->format = pres->format;
+       handle->modifier = ~0ull;
++#ifndef _WIN32
++      /* The handle names the whole resource; a dmabuf importer (EGL, VA) also needs the plane's pitch and offset. */
++      d3d12_resource_shared_plane_layout(screen, res, &handle->stride, &handle->offset, &handle->size);
++#endif
+       return true;
+    }
+    default:
+@@ -1003,12 +1081,21 @@ d3d12_resource_get_param(struct pipe_screen *pscreen,
+       return true;
+ 
+    case PIPE_RESOURCE_PARAM_STRIDE:
+-      *value = strides[res->plane_slice];
+-      return true;
+-
+-   case PIPE_RESOURCE_PARAM_OFFSET:
+-      *value = offsets[res->plane_slice];
++   case PIPE_RESOURCE_PARAM_OFFSET: {
++#ifndef _WIN32
++      /* strides and offsets describe the staging buffer d3d12 maps a planar resource through. What GBM and VA hand
++       * out with a render node's shared handle must be the resource's own layout, which an importer goes by.
++       */
++      unsigned stride, offset;
++      uint64_t size;
++      if (d3d12_resource_shared_plane_layout(d3d12_screen(pscreen), res, &stride, &offset, &size)) {
++         *value = param == PIPE_RESOURCE_PARAM_STRIDE ? stride : offset;
++         return true;
++      }
++#endif
++      *value = param == PIPE_RESOURCE_PARAM_STRIDE ? strides[res->plane_slice] : offsets[res->plane_slice];
+       return true;
++   }
+ 
+    case PIPE_RESOURCE_PARAM_LAYER_STRIDE:
+       *value = layer_strides[res->plane_slice];
 --- a/src/gallium/drivers/d3d12/d3d12_screen.cpp
 +++ b/src/gallium/drivers/d3d12/d3d12_screen.cpp
 @@ -49,6 +49,9 @@
@@ -107,22 +231,25 @@
  
  #include "git_sha1.h"
  
-@@ -231,6 +234,14 @@
-       return;
+@@ -232,6 +235,17 @@ d3d12_init_screen_caps(struct d3d12_screen *screen)
  
     u_init_pipe_screen_caps(&screen->base, caps->accelerated);
-+
+ 
 +#ifndef _WIN32
 +   /* GBM hands out plain dumb buffers with nothing to render into unless the
 +    * driver can export. On a KMS winsys it can: see d3d12_resource_get_handle.
 +    */
 +   if (screen->winsys && screen->winsys->kms)
 +      caps->dmabuf = DRM_PRIME_CAP_EXPORT;
++   /* On a render node a dmabuf fd is a D3D12 shared handle, so the driver imports what it exports. */
++   if (screen->winsys && screen->winsys->render_node)
++      caps->dmabuf = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
 +#endif
- 
++
     caps->prefer_real_buffer_in_constbuf0 = true;
     caps->npot_textures = true;
-@@ -677,6 +688,29 @@
+ 
+@@ -677,6 +691,29 @@ d3d12_destroy_screen(struct d3d12_screen *screen)
     FREE(screen);
  }
  
@@ -488,3 +615,35 @@
     context->desc.h264enc.seq.vui_parameters_present_flag = h264->vui_parameters_present_flag;
     if (h264->vui_parameters_present_flag) {
        context->desc.h264enc.seq.vui_flags.aspect_ratio_info_present_flag =
+--- a/src/gallium/frontends/va/surface.c
++++ b/src/gallium/frontends/va/surface.c
+@@ -50,6 +50,7 @@
+ #include "frontend/drm_driver.h"
+ #include <va/va_drmcommon.h>
+ #include "drm-uapi/drm_fourcc.h"
++#include "drm-uapi/drm.h"
+ #endif
+ 
+ #ifndef VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3
+@@ -830,6 +831,21 @@ surface_from_prime(VADriverContextP ctx, vlVaSurface *surface,
+    if (input_planes != expected_planes)
+       return VA_STATUS_ERROR_INVALID_PARAMETER;
+ 
++   /* d3d12: one object is one D3D12 resource (a shared handle) holding every plane. Import it whole, as the
++    * Windows path does: d3d12's encoder and video processor take only the driver's own video buffers, not
++    * planes put together by vl_video_buffer.
++    */
++   if (drv->pipe->video_buffer_from_handle && desc->num_objects == 1 &&
++       (pscreen->caps.dmabuf & DRM_PRIME_CAP_IMPORT)) {
++      memset(&whandle, 0, sizeof(whandle));
++      whandle.type = WINSYS_HANDLE_TYPE_FD;
++      whandle.handle = desc->objects[0].fd;
++      whandle.format = templat->buffer_format;
++      whandle.modifier = desc->objects[0].drm_format_modifier;
++      surface->buffer = drv->pipe->video_buffer_from_handle(drv->pipe, templat, &whandle, PIPE_USAGE_DEFAULT);
++      return surface->buffer ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_ALLOCATION_FAILED;
++   }
++
+    vl_get_video_buffer_formats(pscreen, templat->buffer_format, resource_formats);
+ 
+    memset(&res_templ, 0, sizeof(res_templ));

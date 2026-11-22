@@ -58,7 +58,51 @@ nothing to open.
 
 ## Unknowns
 
-- Not yet shown on this guest: whether `CreateSharedHandle` on a resource in a `D3D12_HEAP_FLAG_SHARED` heap
-  returns an fd that `OpenSharedHandle` accepts. Stock Mesa's d3d12 export and import on WSL rely on exactly
-  that, but it hasn't run on this guest.
+- Whether `CreateSharedHandle` on a resource in a `D3D12_HEAP_FLAG_SHARED` heap returns an fd that
+  `OpenSharedHandle` accepts on this guest. Answered by the fix below: it does.
 - Not covered: CPU access to such a buffer (`mmap` of the fd). Remote Codec only needs GPU access.
+
+## The fix (approved by Jeff: D3D12 shared handles on render nodes)
+
+These changes are in `mesa-26.0.8-d3d12-kms.patch`:
+
+- **The KMS winsys keeps its display-target path only on a primary node.** `kms_dri_create_winsys` sets `kms` for
+  a primary node and a new `render_node` flag for a render node (`drmGetNodeTypeFromFd`). On a render node, shared
+  resources keep `D3D12_HEAP_FLAG_SHARED`, and the screen reports `DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT`.
+  The compositor's card-node path doesn't change.
+- **Export.** `d3d12_resource_get_handle(FD)` returns the D3D12 shared handle (`anon_inode:dxgresource`). On a
+  render node it also reports each plane's row pitch and its byte offset from the start of the resource, taken
+  from `GetCopyableFootprints` starting at subresource 0. `d3d12_resource_get_param` reports the same values,
+  which GBM and VA's export use. The old values described d3d12's staging buffer: an NV12 UV pitch of 3840 instead
+  of 2048.
+- **Import of one plane.** EGL imports each plane on its own, so on a render node `d3d12_resource_from_handle`
+  maps a one-plane format at a byte offset into a planar resource to the plane at that offset (R8 for Y, R8G8 for
+  UV).
+- **VA import.** On Linux, a `DRM_PRIME_2` import with one object goes to d3d12's `video_buffer_from_handle`, as
+  the Windows path does. Planes put together by `vl_video_buffer` can't be encoded by d3d12.
+
+GBM can't allocate NV12 on any driver: `gbm_dri_visuals_table` has no NV12. So the picture is allocated by VA
+(`vaCreateSurfaces` with a `DRM_PRIME_2` export hint, at the coded size) and exported with
+`vaExportSurfaceHandle`. EGL imports its planes, GL draws into them, and VA encodes the same surface.
+
+## Verified on .25 (2026-11-21)
+
+Built with the branch's patch into `~/fs-dmabuf/install`, with `build-desktop.sh`'s configure options and Ubuntu's
+patches. The test ran against it through `LD_LIBRARY_PATH`; `/opt/mesa-gpupvm` was untouched. The test,
+`d3d12-dmabuf-share-test.c` in this folder, reported:
+
+- VA allocates a 1920x1088 NV12 surface and exports one object (`anon_inode:dxgresource`, 3342208 bytes): Y at
+  offset 0 with pitch 2048, UV at offset 2228224 with pitch 2048.
+- EGL (`D3D12 (AMD Radeon RX 7900 XTX)`) advertises `EGL_EXT_image_dma_buf_import`. It imports Y as R8 and UV as
+  GR88, and both are complete framebuffers.
+- GL draws a test pattern into both planes with scissored clears.
+- VA imports the exported object again as one NV12 surface.
+- `vaGetImage` on the allocated surface and on the imported one returns every Y, U and V sample of the 1920x1080
+  picture exactly as drawn.
+
+Not yet run:
+
+- H.264 and HEVC encode of the GL-drawn surface, then decode and compare. .25 has no FFmpeg development headers,
+  and Remote Codec's probe still allocates through GBM.
+- A Wayland client in a desktop session. GNOME ignores vgem, so clients should get the Hyper-V card node, whose
+  path this change leaves alone. No desktop session was signed in to check.
