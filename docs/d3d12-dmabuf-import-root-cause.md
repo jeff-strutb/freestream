@@ -100,9 +100,24 @@ patches. The test ran against it through `LD_LIBRARY_PATH`; `/opt/mesa-gpupvm` w
 - `vaGetImage` on the allocated surface and on the imported one returns every Y, U and V sample of the 1920x1080
   picture exactly as drawn.
 
+Encode, verified by the Remote Codec build session against this build (Remote Codec `claude/yuv444-901133`
+5000e28 and 66c9c4a). Using this flow, a Main and an Aux 4:4:4 session encoded H.264 and HEVC at 1080p/150 Mbps
+and 1440p/75 Mbps. The decoded views matched the CPU reference at 48-54 dB. Recombined chroma came in at 41-43 dB,
+against 18.5 dB for 4:2:0. The aux view was re-imported into a second VA display as one object and encoded there.
+
+Problems found during that run, not fixed yet:
+
+- A `DRM_PRIME_2` import whose height is less than the resource's (1080 for a 1088-row surface) segfaults in
+  `d3d12_video_buffer_destroy`, called from `d3d12_video_buffer_from_handle`'s error path. It should return an
+  error instead.
+- `vaExportSurfaceHandle` reports modifier `0xffffffffffffffff`, which is not `DRM_FORMAT_MOD_INVALID`
+  (`0x00ffffffffffffff`). EGL rejects an import that passes it (`EGL_BAD_MATCH`).
+- d3d12 rounds NV12 rows up to 16, so an importer has to take the row count from the chroma offset divided by
+  the pitch.
+
 Not yet run:
 
-- H.264 and HEVC encode of the GL-drawn surface, then decode and compare. .25 has no FFmpeg development headers,
-  and Remote Codec's probe still allocates through GBM.
+- A live Remote Codec host session. The service loads `/opt/mesa-gpupvm`, so this build has to be installed
+  system-wide first.
 - A Wayland client in a desktop session. GNOME ignores vgem, so clients should get the Hyper-V card node, whose
   path this change leaves alone. No desktop session was signed in to check.
