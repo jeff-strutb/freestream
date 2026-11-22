@@ -105,15 +105,25 @@ Encode, verified by the Remote Codec build session against this build (Remote Co
 and 1440p/75 Mbps. The decoded views matched the CPU reference at 48-54 dB. Recombined chroma came in at 41-43 dB,
 against 18.5 dB for 4:2:0. The aux view was re-imported into a second VA display as one object and encoded there.
 
-Problems found during that run, not fixed yet:
+Problems found during that run:
 
-- A `DRM_PRIME_2` import whose height is less than the resource's (1080 for a 1088-row surface) segfaults in
-  `d3d12_video_buffer_destroy`, called from `d3d12_video_buffer_from_handle`'s error path. It should return an
-  error instead.
-- `vaExportSurfaceHandle` reports modifier `0xffffffffffffffff`, which is not `DRM_FORMAT_MOD_INVALID`
-  (`0x00ffffffffffffff`). EGL rejects an import that passes it (`EGL_BAD_MATCH`).
-- d3d12 rounds NV12 rows up to 16, so an importer has to take the row count from the chroma offset divided by
+- **Fixed.** A `DRM_PRIME_2` import whose height is less than the resource's (1080 for a 1088-row surface)
+  segfaulted. `d3d12_resource_from_handle` rightly refuses the mismatched height, and
+  `d3d12_video_buffer_create_impl`'s error path then calls `d3d12_video_buffer_destroy`. That function read
+  `texture->base.b.array_size` before checking whether `texture` was NULL. It now checks first, and the import
+  returns `VA_STATUS_ERROR_ALLOCATION_FAILED`.
+- **Fixed.** `d3d12_resource_get_handle(FD)` set the modifier to `~0ull`, which VA's export passes on. That value
+  is not `DRM_FORMAT_MOD_INVALID` (`0x00ffffffffffffff`), and EGL rejects an import that passes it
+  (`EGL_BAD_MATCH`). Nothing in d3d12 reads that value for FD handles: the modifiers 1 and 2 it does check apply
+  only to `D3D12_RES` handles. The fd is a D3D12 shared handle whose memory layout D3D12 chooses, so it has no
+  explicit modifier, and on Linux it now reports `DRM_FORMAT_MOD_INVALID`. `LINEAR` would be false.
+- **Open.** VA allocates NV12 with its height rounded up to 16 (`d3d12_video_buffer_create_impl`), so a 1080-row
+  surface is a 1088-row resource. The export reports the surface size (1080), and d3d12 refuses an import of any
+  other height than the resource's, so an importer has to take the row count from the chroma offset divided by
   the pitch.
+
+The test above was extended to check both fixes, and passes against the rebuilt driver: the exported modifier is
+`DRM_FORMAT_MOD_INVALID`, and a 1080-row import of the 1088-row picture returns an error.
 
 Not yet run:
 

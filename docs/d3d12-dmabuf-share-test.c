@@ -188,6 +188,19 @@ int main(int argc, char **argv) {
   if (st) failures += fail("VA import");
   else printf("PASS: VA import\n");
 
+  /* 3b. The export carries no explicit modifier: DRM_FORMAT_MOD_INVALID, not ~0. */
+  if (e.objects[0].drm_format_modifier != DRM_FORMAT_MOD_INVALID) failures += fail("export modifier is not DRM_FORMAT_MOD_INVALID");
+  else printf("PASS: export modifier is DRM_FORMAT_MOD_INVALID\n");
+
+  /* 3c. An import that is shorter than the resource (H rows of a CH-row picture) is refused with an error, not a crash. */
+  d.height = H;
+  VASurfaceID short_import = VA_INVALID_SURFACE;
+  VAStatus sst = vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, W, H, &short_import, 1, a, 2);
+  printf("vaCreateSurfaces (NV12 import, %u of %u rows): %s\n", (unsigned)H, (unsigned)CH, vaErrorStr(sst));
+  if (sst == VA_STATUS_SUCCESS) vaDestroySurfaces(va, &short_import, 1);
+  else printf("PASS: short import returns an error\n");
+  d.height = CH;
+
   /* 4. Both surfaces read back as exactly what GL drew. */
   VASurfaceID check[2] = {s, imported};
   const char *names[2] = {"allocated", "imported"};

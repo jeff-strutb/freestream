@@ -50,7 +50,17 @@
  
 --- a/src/gallium/drivers/d3d12/d3d12_resource.cpp
 +++ b/src/gallium/drivers/d3d12/d3d12_resource.cpp
-@@ -304,7 +304,14 @@ init_texture(struct d3d12_screen *screen,
+@@ -37,6 +37,9 @@
+ #include "util/format/u_format_zs.h"
+ 
+ #include "frontend/sw_winsys.h"
++#ifndef _WIN32
++#include "drm-uapi/drm_fourcc.h"
++#endif
+ 
+ #include <dxguids/dxguids.h>
+ #include <memory>
+@@ -304,7 +307,14 @@ init_texture(struct d3d12_screen *screen,
        }
     }
  
@@ -66,7 +76,7 @@
        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
  
     HRESULT hres = E_FAIL;
-@@ -354,7 +361,7 @@ init_texture(struct d3d12_screen *screen,
+@@ -354,7 +364,7 @@ init_texture(struct d3d12_screen *screen,
              D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT : D3D12_HEAP_FLAG_NONE;
           init_residency = screen->support_create_not_resident ? d3d12_evicted : d3d12_resident;
  
@@ -75,7 +85,7 @@
              heap_flags |= D3D12_HEAP_FLAG_SHARED;
  
           hres = screen->dev10->CreateCommittedResource3(&heap_pris,
-@@ -385,7 +392,7 @@ init_texture(struct d3d12_screen *screen,
+@@ -385,7 +395,7 @@ init_texture(struct d3d12_screen *screen,
              D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT : D3D12_HEAP_FLAG_NONE;
           init_residency = screen->support_create_not_resident ? d3d12_evicted : d3d12_resident;
  
@@ -84,7 +94,7 @@
              heap_flags |= D3D12_HEAP_FLAG_SHARED;
  
           hres = screen->dev->CreateCommittedResource(&heap_pris,
-@@ -400,7 +407,7 @@ init_texture(struct d3d12_screen *screen,
+@@ -400,7 +410,7 @@ init_texture(struct d3d12_screen *screen,
     if (FAILED(hres))
        return false;
  
@@ -93,7 +103,7 @@
        struct sw_winsys *winsys = screen->winsys;
        if (winsys->is_displaytarget_format_supported(winsys, res->base.b.bind, res->base.b.format)) {
           res->dt = winsys->displaytarget_create(screen->winsys,
-@@ -644,6 +651,41 @@ d3d12_resource_from_handle(struct pipe_screen *pscreen,
+@@ -644,6 +654,41 @@ d3d12_resource_from_handle(struct pipe_screen *pscreen,
     res->base.b.screen = pscreen;
     incoming_res_desc = GetDesc(d3d12_res);
  
@@ -135,7 +145,7 @@
     /* Get a description for this plane */
     if (templ && handle->format != templ->format) {
        unsigned subresource = handle->plane * incoming_res_desc.MipLevels * incoming_res_desc.DepthOrArraySize;
-@@ -815,6 +857,33 @@ invalid:
+@@ -815,6 +860,33 @@ invalid:
     return NULL;
  }
  
@@ -169,7 +179,7 @@
  static bool
  d3d12_resource_get_handle(struct pipe_screen *pscreen,
                            struct pipe_context *pcontext,
-@@ -825,6 +894,11 @@ d3d12_resource_get_handle(struct pipe_screen *pscreen,
+@@ -825,6 +897,11 @@ d3d12_resource_get_handle(struct pipe_screen *pscreen,
     struct d3d12_resource *res = d3d12_resource(pres);
     struct d3d12_screen *screen = d3d12_screen(pscreen);
  
@@ -181,18 +191,21 @@
     switch (handle->type) {
     case WINSYS_HANDLE_TYPE_D3D12_RES:
        handle->com_obj = d3d12_resource_resource(res);
-@@ -847,6 +921,10 @@ d3d12_resource_get_handle(struct pipe_screen *pscreen,
+@@ -847,6 +924,13 @@ d3d12_resource_get_handle(struct pipe_screen *pscreen,
  #endif
        handle->format = pres->format;
        handle->modifier = ~0ull;
 +#ifndef _WIN32
 +      /* The handle names the whole resource; a dmabuf importer (EGL, VA) also needs the plane's pitch and offset. */
 +      d3d12_resource_shared_plane_layout(screen, res, &handle->stride, &handle->offset, &handle->size);
++      /* The fd is a D3D12 shared handle whose layout D3D12 chooses: it has no explicit DRM modifier.
++       * ~0 is not DRM_FORMAT_MOD_INVALID, and EGL rejects an import that passes it. */
++      handle->modifier = DRM_FORMAT_MOD_INVALID;
 +#endif
        return true;
     }
     default:
-@@ -1003,12 +1081,21 @@ d3d12_resource_get_param(struct pipe_screen *pscreen,
+@@ -1003,12 +1087,21 @@ d3d12_resource_get_param(struct pipe_screen *pscreen,
        return true;
  
     case PIPE_RESOURCE_PARAM_STRIDE:
@@ -647,3 +660,15 @@
     vl_get_video_buffer_formats(pscreen, templat->buffer_format, resource_formats);
  
     memset(&res_templ, 0, sizeof(res_templ));
+--- a/src/gallium/drivers/d3d12/d3d12_video_buffer.cpp
++++ b/src/gallium/drivers/d3d12/d3d12_video_buffer.cpp
+@@ -328,7 +328,8 @@ d3d12_video_buffer_destroy(struct pipe_video_buffer *buffer)
+    // For texture arrays, only delete the underlying resource allocation when
+    // there are no more in use slots into it
+    bool bKeepUnderlyingAlloc = false;
+-   if (pD3D12VideoBuffer->texture->base.b.array_size > 1)
++   // texture is NULL when d3d12_video_buffer_create_impl failed to create or open it
++   if (pD3D12VideoBuffer->texture && pD3D12VideoBuffer->texture->base.b.array_size > 1)
+    {
+       // Mark slot used by the video buffer being destroyed as unused
+       (*pD3D12VideoBuffer->m_spVideoTexArrayDPBPoolInUse) &= ~(1 << pD3D12VideoBuffer->idx_texarray_slots); // mark bit idx_texarray_slots as zero
