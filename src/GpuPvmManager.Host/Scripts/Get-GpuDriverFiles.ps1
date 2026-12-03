@@ -43,7 +43,10 @@ function Test-Cancel {
 
 function Write-Envelope([bool]$Ok, $Data, $Err) {
     $o = [ordered]@{ ok = $Ok; data = $Data; error = $Err }
-    [Console]::Out.WriteLine((ConvertTo-Json -InputObject $o -Depth 12 -Compress))
+    $json = ConvertTo-Json -InputObject $o -Depth 12 -Compress
+    # Into the file the app names, so finishing never waits on the app reading stdout.
+    if ($A -and $A.resultFile) { [IO.File]::WriteAllText([string]$A.resultFile, $json, (New-Object System.Text.UTF8Encoding($false))) }
+    else { [Console]::Out.WriteLine($json) }
 }
 
 function ConvertTo-ErrorObject($e) {

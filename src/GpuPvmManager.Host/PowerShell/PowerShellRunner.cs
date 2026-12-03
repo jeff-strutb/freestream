@@ -101,9 +101,13 @@ public sealed class PowerShellRunner(ScriptCatalog catalog, AppPaths paths, ILog
         var runId = Guid.NewGuid().ToString("N");
         var argsPath = Path.Combine(paths.Runs, runId + ".json");
         var cancelPath = Path.Combine(paths.Runs, runId + ".cancel");
+        var resultPath = Path.Combine(paths.Runs, runId + ".result.json");
 
         var node = JsonSerializer.SerializeToNode(args, ScriptProtocol.JsonOptions) as JsonObject ?? new JsonObject();
         node["cancelFile"] = cancelPath;
+        // The script writes its { ok, data, error } here rather than to stdout: a large result written to a pipe
+        // the app isn't draining blocked the script forever (seen with readManifest), and with it every write after it.
+        node["resultFile"] = resultPath;
         await File.WriteAllTextAsync(argsPath, node.ToJsonString(), new UTF8Encoding(false), CancellationToken.None).ConfigureAwait(false);
 
         var psi = new ProcessStartInfo(PowerShellPath)
@@ -166,9 +170,14 @@ public sealed class PowerShellRunner(ScriptCatalog catalog, AppPaths paths, ILog
                 }
             }
 
-            var stdout = await stdoutTask.ConfigureAwait(false);
-            await stderrTask.ConfigureAwait(false);
+            // The process has exited, so both pipes are at end of file; the bound only keeps a stray handle
+            // holder from turning a finished script back into a hang.
+            var stdout = await DrainAsync(stdoutTask).ConfigureAwait(false) ?? "";
+            await DrainAsync(stderrTask.ContinueWith(_ => "", TaskScheduler.Default)).ConfigureAwait(false);
             sw.Stop();
+            var resultText = File.Exists(resultPath)
+                ? await File.ReadAllTextAsync(resultPath, CancellationToken.None).ConfigureAwait(false)
+                : stdout;
 
             var exitCode = process.ExitCode;
             string errText;
@@ -177,14 +186,14 @@ public sealed class PowerShellRunner(ScriptCatalog catalog, AppPaths paths, ILog
             log.LogInformation("Script {Script} exited {ExitCode} after {Duration} ms{Cancel}; result {Result}",
                 script, exitCode, sw.ElapsedMilliseconds,
                 cancelled ? (killed ? " (cancelled, process tree killed)" : " (cancelled)") : "",
-                Truncate(stdout.Trim()));
+                Truncate(resultText.Trim()));
             if (errText.Length > 0)
                 log.LogWarning("Script {Script} stderr: {Stderr}", script, Truncate(errText));
 
             if (cancelled)
                 throw new OperationCanceledException($"{script} was cancelled.", ct);
 
-            var envelope = ScriptProtocol.ParseEnvelope(stdout);
+            var envelope = ScriptProtocol.ParseEnvelope(resultText);
             if (envelope is null)
                 throw new ScriptFailedException(script, new ScriptError
                 {
@@ -202,6 +211,21 @@ public sealed class PowerShellRunner(ScriptCatalog catalog, AppPaths paths, ILog
         {
             TryDelete(argsPath);
             TryDelete(cancelPath);
+            TryDelete(resultPath);
+        }
+    }
+
+    private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
+
+    private static async Task<string?> DrainAsync(Task<string> read)
+    {
+        try
+        {
+            return await read.WaitAsync(DrainTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return null;
         }
     }
 
