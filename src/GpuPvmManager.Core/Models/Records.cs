@@ -137,6 +137,8 @@ public enum DriverSyncStatus
     NeverSynced,
     WaitingForWindowsInstallation,
     CantRead,
+    /// <summary>Windows guest on an AMD GPU whose copy has no OpenGL driver (atio6axx.dll).</summary>
+    NoOpenGl,
 }
 
 public enum ComplianceIssueKind

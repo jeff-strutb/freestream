@@ -19,6 +19,8 @@ public sealed record DriverManifest
     [JsonPropertyName("infName")] public string InfName { get; init; } = "";
     [JsonPropertyName("repoFolders")] public IReadOnlyList<string> RepoFolders { get; init; } = [];
     [JsonPropertyName("looseFiles")] public IReadOnlyList<string> LooseFiles { get; init; } = [];
+    /// <summary>Copied folders holding AMD's OpenGL driver (atio6axx.dll). Empty in manifests written before the app copied it.</summary>
+    [JsonPropertyName("openGlFolders")] public IReadOnlyList<string> OpenGlFolders { get; init; } = [];
     [JsonPropertyName("syncedUtc")] public DateTimeOffset SyncedUtc { get; init; }
     [JsonPropertyName("method")] public string Method { get; init; } = "offline";
     [JsonPropertyName("appVersion")] public string AppVersion { get; init; } = "";

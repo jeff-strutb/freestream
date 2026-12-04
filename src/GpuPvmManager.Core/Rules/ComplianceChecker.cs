@@ -108,6 +108,10 @@ public static class ComplianceChecker
                 issues.Add(new(ComplianceIssueKind.DriverSync, $"Drivers: {DriverSyncEvaluator.Describe(vm.DriverStatus)}",
                     "The guest's GPU driver must match the host driver.", true));
                 break;
+            case DriverSyncStatus.NoOpenGl:
+                issues.Add(new(ComplianceIssueKind.DriverSync, "Drivers: No OpenGL driver",
+                    "The guest has the host's display driver but not AMD's OpenGL driver, so OpenGL programs fail with \"LoadLibrary failed with error 126\". Select Fix to copy it.", true));
+                break;
             case DriverSyncStatus.WaitingForWindowsInstallation:
                 issues.Add(new(ComplianceIssueKind.DriverSync, "Drivers: Waiting for Windows installation",
                     "Install Windows, shut down the virtual machine, then select Copy drivers.", false));

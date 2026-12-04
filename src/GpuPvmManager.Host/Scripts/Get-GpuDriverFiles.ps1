@@ -8,6 +8,8 @@
   Win32_PnPSignedDriver (DeviceClass DISPLAY, DeviceID = pnpId), then Win32_PnPSignedDriverCIMDataFile
   where Antecedent.DeviceID = pnpId. Files under \DriverStore\FileRepository\<repo>\ become repo folders
   (copied whole, once); everything else is a loose file mirrored to the same path in the guest.
+  On AMD, also the non-display store folders holding atio6axx/atioglxx/amdocl64/amdvlk64.dll (componentFolders), which
+  Windows guests need for OpenGL, OpenCL and Vulkan; openGlFolders names the copied folders that hold atio6axx.dll.
 #>
 
 [CmdletBinding()]
@@ -131,12 +133,37 @@ try {
             }
         }
 
+        # AMD can ship its real OpenGL driver (atio6axx.dll, atioglxx.dll), and OpenCL and Vulkan, in separate packages
+        # (amdogl/amdocl/amdvlk.inf) that aren't the GPU's own files. The guest's OpenGL stub loads atio6axx.dll from the
+        # host's amdogl folder under HostDriverStore; without that folder every OpenGL program fails with error 126.
+        # Display packages are left out: an older one still in the store can hold atio6axx.dll too.
+        $components = [ordered]@{}
+        $openGl = New-Object System.Collections.ArrayList
+        if ($pnp -match 'VEN_1002') {
+            Send-Progress 70 'Finding AMD OpenGL, OpenCL and Vulkan packages'
+            $hits = @(Get-ChildItem $repoRoot -Recurse -Depth 2 -File -Include atio6axx.dll, atioglxx.dll, amdocl64.dll, amdvlk64.dll -ErrorAction SilentlyContinue)
+            foreach ($h in $hits) {
+                $folder = $h.FullName.Substring($repoRoot.Length + 1).Split('\')[0]
+                $key = $folder.ToLowerInvariant()
+                if ($h.Name -ieq 'atio6axx.dll' -and -not ($openGl -contains $folder)) { [void]$openGl.Add($folder) }
+                if ($repos.ContainsKey($key) -or $components.Contains($key)) { continue }
+                $path = Join-Path $repoRoot $folder
+                $isDisplay = [bool](Get-ChildItem -LiteralPath $path -Filter '*.inf' -File |
+                    Select-String -Pattern '^\s*Class\s*=\s*Display\b' -Quiet)
+                if (-not $isDisplay) { $components[$key] = [ordered]@{ name = $folder; hostPath = $path } }
+            }
+            # Only folders that are copied count as the guest's OpenGL driver.
+            $openGl = @($openGl | Where-Object { $repos.ContainsKey($_.ToLowerInvariant()) -or $components.Contains($_.ToLowerInvariant()) })
+        }
+
         $script:Result = [ordered]@{
             pnpId         = $pnp
             driverVersion = [string]$drv.DriverVersion
             driverDate    = if ($drv.DriverDate) { ([DateTime]$drv.DriverDate).ToString('yyyy-MM-dd') } else { $null }
             infName       = [string]$drv.InfName
             repoFolders   = [object[]]@($repos.Values)
+            componentFolders = [object[]]@($components.Values)
+            openGlFolders = [object[]]@($openGl)
             looseFiles    = [object[]]$loose.ToArray()
             skipped       = [object[]]$skipped.ToArray()
         }

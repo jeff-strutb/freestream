@@ -36,14 +36,18 @@ public static class DriverSyncEvaluator
         var folderMatches = string.IsNullOrEmpty(assignedGpu.DriverPackageFolder)
             || manifest.RepoFolders.Contains(assignedGpu.DriverPackageFolder, StringComparer.OrdinalIgnoreCase);
 
-        return versionMatches && dateMatches && folderMatches
-            ? DriverSyncStatus.UpToDate
-            : DriverSyncStatus.HostDriverUpdated;
+        if (!(versionMatches && dateMatches && folderMatches)) return DriverSyncStatus.HostDriverUpdated;
+
+        // A Windows guest needs AMD's OpenGL driver copied as well; syncs before the app copied it recorded none.
+        var windowsCopy = manifest.Method is ManifestMethods.Offline or ManifestMethods.PowerShellDirect or ManifestMethods.External;
+        if (windowsCopy && PciIds.Vendor(assignedGpu.PnpId) == GpuVendor.Amd && manifest.OpenGlFolders.Count == 0)
+            return DriverSyncStatus.NoOpenGl;
+        return DriverSyncStatus.UpToDate;
     }
 
     public static bool NeedsSync(DriverSyncStatus s) => s is
         DriverSyncStatus.HostDriverUpdated or DriverSyncStatus.DifferentGpu or
-        DriverSyncStatus.NeverSynced or DriverSyncStatus.CantRead;
+        DriverSyncStatus.NeverSynced or DriverSyncStatus.CantRead or DriverSyncStatus.NoOpenGl;
 
     public static string Describe(DriverSyncStatus s) => s switch
     {
@@ -54,6 +58,7 @@ public static class DriverSyncEvaluator
         DriverSyncStatus.NeverSynced => "Never synced",
         DriverSyncStatus.WaitingForWindowsInstallation => "Waiting for Windows installation",
         DriverSyncStatus.CantRead => "Can't read",
+        DriverSyncStatus.NoOpenGl => "No OpenGL driver",
         _ => s.ToString(),
     };
 }

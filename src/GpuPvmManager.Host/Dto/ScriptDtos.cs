@@ -66,7 +66,8 @@ public sealed record RepoFolderDto(string Name, string HostPath);
 
 public sealed record DriverFilesDto(
     string PnpId, string DriverVersion, string? DriverDate, string InfName,
-    RepoFolderDto[] RepoFolders, string[] LooseFiles, string[] Skipped);
+    RepoFolderDto[] RepoFolders, string[] LooseFiles, string[] Skipped,
+    RepoFolderDto[]? ComponentFolders = null, string[]? OpenGlFolders = null);
 
 public sealed record OfflineSyncDto(int CopiedRepoFolders, int CopiedLooseFiles, int Removed, bool Verified);
 

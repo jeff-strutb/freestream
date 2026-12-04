@@ -75,6 +75,28 @@ public class DriverSyncEvaluatorTests
             DriverSyncEvaluator.Evaluate(true, Gpu with { DriverPackageFolder = "u0499999.inf_amd64_new" }, TestData.ManifestFor(Gpu), true, false));
 
     [Fact]
+    public void Amd_windows_copy_without_opengl_is_flagged() =>
+        Assert.Equal(DriverSyncStatus.NoOpenGl,
+            DriverSyncEvaluator.Evaluate(true, Gpu, TestData.ManifestFor(Gpu) with { OpenGlFolders = [] }, true, false));
+
+    [Fact]
+    public void Manifest_from_before_opengl_copy_parses_as_flagged()
+    {
+        var json = TestData.ManifestFor(Gpu).ToJson().Replace("\"openGlFolders\"", "\"unused\"");
+        Assert.Equal(DriverSyncStatus.NoOpenGl, DriverSyncEvaluator.Evaluate(true, Gpu, DriverManifest.Parse(json), true, false));
+    }
+
+    [Fact]
+    public void Linux_copy_needs_no_windows_opengl() =>
+        Assert.Equal(DriverSyncStatus.UpToDate,
+            DriverSyncEvaluator.Evaluate(true, Gpu, TestData.ManifestFor(Gpu) with { OpenGlFolders = [], Method = "ssh" }, true, false));
+
+    [Fact]
+    public void Newer_host_driver_outranks_missing_opengl() =>
+        Assert.Equal(DriverSyncStatus.HostDriverUpdated,
+            DriverSyncEvaluator.Evaluate(true, Gpu with { DriverVersion = "32.0.21025.2000" }, TestData.ManifestFor(Gpu) with { OpenGlFolders = [] }, true, false));
+
+    [Fact]
     public void Manifest_for_other_device_is_different_gpu() =>
         Assert.Equal(DriverSyncStatus.DifferentGpu,
             DriverSyncEvaluator.Evaluate(true, Gpu, TestData.ManifestFor(TestData.IntelUhd770()), true, false));

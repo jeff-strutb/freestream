@@ -84,6 +84,7 @@ internal static class TestData
         InfName = gpu.InfName,
         RepoFolders = [gpu.DriverPackageFolder],
         LooseFiles = [@"C:\Windows\System32\amdxc64.dll"],
+        OpenGlFolders = PciIds.Vendor(gpu.PnpId) == GpuVendor.Amd ? ["amdogl.inf_amd64_7e1bcb0bd522269a"] : [],
         SyncedUtc = DateTimeOffset.Parse("2026-11-04T18:30:00Z"),
         Method = ManifestMethods.Offline,
         AppVersion = "1.0.0",

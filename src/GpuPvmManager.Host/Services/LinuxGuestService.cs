@@ -384,7 +384,11 @@ public sealed class LinuxGuestService(
     {
         var files = await drivers.EnumerateAsync(gpu, new SyncProgress<ScriptProgress>(p => progress.Report(new ScriptProgress(2, p.Text))), ct).ConfigureAwait(false);
         var previous = manifests.ReadMirror(vm.Id);
-        var manifest = DriverSyncService.BuildManifest(gpu, files, "ssh") with { LooseFiles = [] };
+        // Only the GPU's own packages: AMD's OpenGL/OpenCL/Vulkan component packages are Windows DLLs.
+        var manifest = DriverSyncService.BuildManifest(gpu, files, "ssh") with
+        {
+            RepoFolders = files.RepoFolders.Select(r => r.Name).ToList(), LooseFiles = [], OpenGlFolders = [],
+        };
         var n = 0;
         foreach (var repo in files.RepoFolders)
         {

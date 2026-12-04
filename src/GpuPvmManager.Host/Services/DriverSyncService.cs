@@ -30,23 +30,43 @@ public sealed class DriverSyncService(PowerShellRunner runner, ManifestStore man
         DriverVersion = files.DriverVersion,
         DriverDate = files.DriverDate ?? gpu.DriverDate.ToString("yyyy-MM-dd"),
         InfName = files.InfName,
-        RepoFolders = files.RepoFolders.Select(r => r.Name).ToList(),
+        RepoFolders = WindowsFolders(files).Select(r => r.Name).ToList(),
         LooseFiles = files.LooseFiles.ToList(),
+        OpenGlFolders = files.OpenGlFolders ?? [],
         SyncedUtc = DateTimeOffset.UtcNow,
         Method = method,
         AppVersion = typeof(DriverSyncService).Assembly.GetName().Version?.ToString(3) ?? "",
     };
 
+    /// <summary>
+    /// The folders a Windows guest needs: the GPU's own packages and AMD's separate OpenGL/OpenCL/Vulkan packages.
+    /// </summary>
+    public static RepoFolderDto[] WindowsFolders(DriverFilesDto files) => [.. files.RepoFolders, .. files.ComponentFolders ?? []];
+
+    /// <summary>
+    /// Refuses to copy an AMD driver with no OpenGL driver in it: the guest would run Direct3D but fail every OpenGL
+    /// program with "LoadLibrary failed with error 126".
+    /// </summary>
+    public static void RequireOpenGl(PartitionableGpu gpu, DriverFilesDto files)
+    {
+        if (PciIds.Vendor(gpu.PnpId) == GpuVendor.Amd && (files.OpenGlFolders ?? []).Length == 0)
+            throw new InvalidOperationException(
+                $"The host's driver for {gpu.FriendlyName} has no OpenGL driver (atio6axx.dll) in the display package or in an " +
+                "AMD OpenGL package (amdogl), so OpenGL programs in the guest would fail with error 126. Select Update Driver " +
+                "on the Host page, which installs AMD's OpenGL package, then copy the drivers again.");
+    }
+
     /// <summary>Offline copy into the VM's VHDX. Throws ScriptFailedException with category GuestUnreadable for a locked volume.</summary>
     public async Task<DriverSyncResult> SyncOfflineAsync(Guid vmId, PartitionableGpu gpu, DriverFilesDto files,
         IProgress<ScriptProgress>? progress = null, CancellationToken ct = default)
     {
+        RequireOpenGl(gpu, files);
         var manifest = BuildManifest(gpu, files, ManifestMethods.Offline);
         await runner.RunRawAsync(ScriptNames.SyncGpuDriverOffline, new
         {
             mode = "sync",
             vmId = vmId.ToString(),
-            repoFolders = files.RepoFolders,
+            repoFolders = WindowsFolders(files),
             looseFiles = files.LooseFiles,
             manifestJson = manifest.ToJson(),
             previousManifestJson = manifests.ReadMirror(vmId)?.ToJson(),
@@ -59,13 +79,14 @@ public sealed class DriverSyncService(PowerShellRunner runner, ManifestStore man
     public async Task<DriverSyncResult> SyncDirectAsync(Guid vmId, PartitionableGpu gpu, DriverFilesDto files, GuestCredential credential,
         IProgress<ScriptProgress>? progress = null, CancellationToken ct = default)
     {
+        RequireOpenGl(gpu, files);
         var manifest = BuildManifest(gpu, files, ManifestMethods.PowerShellDirect);
         var r = await runner.RunAsync<DirectSyncDto>(ScriptNames.SyncGpuDriverDirect, new
         {
             mode = "sync",
             vmId = vmId.ToString(),
             credentialBlob = credentials.ProtectForScript(credential),
-            repoFolders = files.RepoFolders,
+            repoFolders = WindowsFolders(files),
             looseFiles = files.LooseFiles,
             manifestJson = manifest.ToJson(),
             previousManifestJson = manifests.ReadMirror(vmId)?.ToJson(),
