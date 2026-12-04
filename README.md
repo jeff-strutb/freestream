@@ -3,10 +3,14 @@
 An elevated WPF app (Fluent theme via WPF-UI) for a Hyper-V host. It creates GPU-P gaming VMs and maintains them, applying
 rules R1–R12 automatically. The spec is the Nov 4, 2026 "GPU-P VM Manager — App Spec".
 
+**Maintainer:** Jeffrey Wilbur, Strut B, LLC\
+**Licence:** AGPL-3.0 (see `LICENSE` and `NOTICE`)
+
 What it does beyond the original spec is in `docs/spec-changes.md`: dedicated GPUs (DDA), host GPU driver
 updates handled by the app (following `AMD-Driver-on-Windows-Server-2025.md`, with the person turning Secure Boot
 off and on in the firmware), Windows 11 and Linux guests created and set up with no prompts, and Remote Codec–style
-walkthroughs. A partitioned (GPU-P) Linux guest is taken all the way to a working desktop over SSH: dxgkrnl built for
+walkthroughs. On AMD, a Windows guest's driver copy includes AMD's separate OpenGL package, so OpenGL programs start.
+A partitioned (GPU-P) Linux guest is taken all the way to a working desktop over SSH: dxgkrnl built for
 the guest kernel, the WSL D3D12 libraries and the host driver store copied in, a patched Mesa that renders the whole
 desktop (login screen included) on D3D12, Vulkan through Mesa's Dozen driver, and — on AMD — a shim
 (`src/GpuPvmManager.Core/Drivers/amdxc64-guid-shim.c`) that fixes two bugs in AMD's Linux driver so D3D12 video works:
@@ -76,12 +80,16 @@ Every script runs on its own from an elevated Windows PowerShell 5.1 console:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\GpuPvmManager.Host\Scripts\Get-HostInventory.ps1 -ArgsJson args.json
 ```
 
-Output is one JSON line `{ ok, data, error }` on stdout; progress lines `##progress|<pct>|<text>` on stderr.
+Run by hand, the result is one JSON line `{ ok, data, error }` on stdout; progress lines `##progress|<pct>|<text>` go
+to stderr. The app instead passes a `resultFile` in the args and the script writes the same envelope there, so a large
+result never blocks on a pipe; it falls back to stdout for the four scripts that don't take one yet (Dismount-Image,
+Deploy-WindowsImage, Remove-VmArtifacts, Remove-GpuPartition).
 
 ## Data
 
 `%ProgramData%\GpuPvmManager` (Administrators and SYSTEM only): `settings.json`, `journal.json`,
 `logs\` (Serilog, 14 days), `vms\<VMId>.json` (driver manifest mirrors), `scripts\<hash>.ps1`,
+`runs\` (each script run's args, cancel and result files, deleted when it ends), `downloads\`, `isos\`,
 `known-events.json` (optional override of the embedded known-event table).
 
 ## Known gaps
@@ -173,7 +181,16 @@ Open items that future work should be aware of. Fuller detail, with what has and
   d3d12 rounds NV12 rows up to 16. Not yet run: the build installed system-wide (`/opt/mesa-gpupvm`) and a live
   Remote Codec host session on it, or a Wayland client in a desktop session. Details in
   `docs/d3d12-dmabuf-import-root-cause.md`.
+- **AMD's OpenGL copy into Windows guests is covered by unit tests only.** AMD can ship its OpenGL driver
+  (`atio6axx.dll`) in a separate `amdogl` package; driver sync now copies that and AMD's other component packages
+  (OpenCL, Vulkan) into Windows guests, refuses an AMD driver with no OpenGL driver in it, and shows existing guests
+  synced without it as "No OpenGL driver" with a Fix. No run on a guest is recorded here.
 - **A shim build failure currently fails driver sync.** The shim is compiled in the guest inside the same `set -e`
   command as the driver copy, so if `gcc` is missing or the shim does not compile, the whole driver-sync step fails
   (unlike the Vulkan and desktop builds, which are allowed to fail with only a reported problem). Making it non-fatal is
   a deliberate behaviour change left for a decision.
+
+## Licence
+
+Copyright (C) 2026 Jeffrey Wilbur. Licensed under the GNU Affero General Public License, version 3: see `LICENSE` for
+the full text and `NOTICE` for the terms a copy or network deployment must keep.

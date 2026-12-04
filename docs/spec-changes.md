@@ -75,6 +75,32 @@ Client SKUs (no patching needed) skip steps 3 and 5: the signed package installs
 
 Driver copies skip `*.log`: AMD's kernel driver keeps `atikmdag_dce_*.log` open in its driver-store folder.
 
+## AMD's OpenGL package in Windows guests (2026-12-03)
+
+AMD can ship its OpenGL driver (`atio6axx.dll`) in a separate `amdogl` package instead of the display package. Driver
+sync copied only the GPU's own package, so the guest's OpenGL stub couldn't load `atio6axx.dll` and every OpenGL program
+failed with "LoadLibrary failed with error 126".
+
+- On AMD, `Get-GpuDriverFiles` also lists the non-display driver-store folders holding `atio6axx`, `atioglxx`,
+  `amdocl64` or `amdvlk64`, and Windows driver copies (offline and PowerShell Direct) include them.
+- A copy is refused when the AMD driver has no OpenGL driver in it; the message sends the person to Update Driver on the
+  Host page, which installs `amdogl` (step 4 above).
+- The guest manifest records `openGlFolders`. A Windows guest on AMD whose manifest has none, including every manifest
+  written before this change, is "Drivers: No OpenGL driver" with a Fix. A newer host driver still reports as
+  "Host driver updated" first.
+- Linux guests keep only the GPU's own package: the component packages are Windows DLLs.
+
+Unit tests cover the status rules; no guest run is recorded.
+
+## Script results through a file (2026-12-02, 2026-12-03)
+
+Driver sync hung on "Listing driver files" before an offline copy. The runner now passes `resultFile` in each script's
+args and reads the `{ ok, data, error }` envelope from it after the process exits, with a 5 s bound on draining the
+pipes; scripts run by hand still write to stdout. The actual hang was in `Sync-GpuDriver.Offline.ps1`'s manifest read:
+`Get-Content -Raw` in Windows PowerShell 5.1 attaches PSPath/PSDrive/PSProvider to the string, and
+`ConvertTo-Json -Depth 12` walked the provider object graph without finishing (measured on the host: mount, read and
+dismount took 0.4 s; the conversion never returned). The manifest is now read with `[IO.File]::ReadAllText`.
+
 ## Driver sources (researched 2026-11-04)
 
 | Vendor | Latest version | Download | Package |
