@@ -1,5 +1,9 @@
 # GPU-P VM Manager
 
+![The Virtual machines page listing four sample virtual machines, three of them sharing an AMD Radeon RX 7900 XTX by GPU partitioning, one flagged because the host driver was updated](docs/screenshot.png)
+
+*The app started with `--demo`: sample virtual machines on a sample host.*
+
 An elevated WPF app (Fluent theme via WPF-UI) for a Hyper-V host. It creates GPU-P gaming VMs and maintains them, applying
 rules R1–R12 automatically. The spec is the Nov 4, 2026 "GPU-P VM Manager — App Spec".
 
@@ -52,6 +56,9 @@ self-contained Windows app publishes from any of them. Only the MSI needs Window
 ```
 
 Or in Visual Studio: open `GpuPvmManager.sln`, platform `x64`, start `GpuPvmManager.App`.
+
+`GpuPvmManager.exe --demo` shows sample virtual machines on a sample host, for screenshots. It needs no Hyper-V, runs no
+scripts (any action that would reports that it's a demo), and keeps its settings and logs in `%TEMP%\GpuPvmManager-demo`.
 
 ## Tests
 

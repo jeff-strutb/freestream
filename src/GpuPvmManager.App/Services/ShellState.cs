@@ -10,7 +10,8 @@ public enum CreatePhase { Running, Succeeded, Failed }
 public sealed record CreateStatus(string Name, CreatePhase Phase, string Text, double Percent, Guid VmId = default);
 
 /// <summary>The latest live inventory, shared by pages. Hyper-V stays the source of truth: pages reload on open.</summary>
-public sealed class ShellState(InventoryService inventory)
+/// <param name="demo">With <c>--demo</c>: shown instead of reading the host.</param>
+public sealed class ShellState(InventoryService inventory, InventorySnapshot? demo = null)
 {
     public InventorySnapshot? Snapshot { get; private set; }
     public IReadOnlyList<DriverChange> DriverChanges { get; set; } = [];
@@ -46,7 +47,7 @@ public sealed class ShellState(InventoryService inventory)
 
     private async Task<InventorySnapshot> ReadAsync(bool includeDrivers, CancellationToken ct)
     {
-        var snap = await inventory.LoadAsync(includeDrivers, ct);
+        var snap = demo ?? await inventory.LoadAsync(includeDrivers, ct);
         Snapshot = snap;
         SnapshotChanged?.Invoke(this, snap);
         return snap;

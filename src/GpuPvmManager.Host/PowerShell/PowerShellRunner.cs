@@ -82,6 +82,8 @@ public sealed class PowerShellRunner(ScriptCatalog catalog, AppPaths paths, ILog
     internal async Task<JsonElement> RunFileAsync(string script, string scriptPath, object args, ScriptAccess access,
         IProgress<ScriptProgress>? progress, CancellationToken ct)
     {
+        if (paths.Demo)
+            throw new InvalidOperationException($"This is a demo with sample virtual machines, so {script} wasn't run. Start the app without --demo to manage this host.");
         if (access == ScriptAccess.Write)
             await WriteGate.WaitAsync(ct).ConfigureAwait(false);
         try

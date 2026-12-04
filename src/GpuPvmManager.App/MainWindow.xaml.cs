@@ -26,7 +26,7 @@ public partial class MainWindow : FluentWindow
     {
         InitializeComponent();
         _log = _sp.GetRequiredService<ILogger<MainWindow>>();
-        AppTitleBar.Title = $"GPU-P VM Manager · {Environment.MachineName}";
+        AppTitleBar.Title = $"GPU-P VM Manager · {(App.IsDemo ? DemoData.HostName : Environment.MachineName)}";
         Nav.SetServiceProvider(_sp);
         _sp.GetRequiredService<IContentDialogService>().SetDialogHost(DialogHost);
         _sp.GetRequiredService<ShellState>().CreateStatusChanged += (_, status) => ShowCreateStatus(status);
@@ -96,6 +96,15 @@ public partial class MainWindow : FluentWindow
         StartupProgressBar.IsOpen = true;
         try
         {
+            if (App.IsDemo)
+            {
+                // Sample data only: no checks, recovery, driver detection, walkthroughs or policy reads.
+                Nav.IsEnabled = true;
+                Nav.Navigate(typeof(VirtualMachinesPage));
+                await _sp.GetRequiredService<ShellState>().RefreshAsync();
+                return;
+            }
+
             var check = await _sp.GetRequiredService<StartupChecks>().RunAsync();
             if (!check.Passed)
             {

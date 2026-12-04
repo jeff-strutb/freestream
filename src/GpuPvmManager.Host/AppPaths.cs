@@ -14,6 +14,9 @@ public sealed class AppPaths
     }
 
     public string Root { get; }
+
+    /// <summary>Demo mode (screenshots): the script runner refuses every script, so nothing runs on the host.</summary>
+    public bool Demo { get; init; }
     public string Scripts => Path.Combine(Root, "scripts");
     public string Runs => Path.Combine(Root, "runs");
     public string Logs => Path.Combine(Root, "logs");
