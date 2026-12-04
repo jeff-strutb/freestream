@@ -187,7 +187,9 @@ try {
             switch ($mode) {
                 'readManifest' {
                     $json = $null
-                    if (Test-Path -LiteralPath $manifestPath) { $json = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 }
+                    # ReadAllText, not Get-Content: Windows PowerShell attaches PSPath, PSDrive and PSProvider to the string Get-Content
+                    # returns, and ConvertTo-Json -Depth 12 then walks the provider object graph without finishing (the hang on this read).
+                    if (Test-Path -LiteralPath $manifestPath) { $json = [IO.File]::ReadAllText($manifestPath, (New-Object System.Text.UTF8Encoding($false))) }
                     # Package folders already in the guest (a VM synced by the original scripts has these but no manifest).
                     $present = @(Get-ChildItem -LiteralPath $repoTarget -Directory -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Name })
                     $script:Result = [ordered]@{ windowsFound = $true; manifestJson = $json; guestRepoFolders = [object[]]$present }
