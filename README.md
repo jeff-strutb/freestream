@@ -4,6 +4,27 @@
 
 *The app started with `--demo`: sample virtual machines on a sample host.*
 
+## Project Overview
+
+FreeStream turns one powerful Windows PC into several gaming computers. It creates virtual machines with Hyper-V,
+the virtualization built into Windows, and gives each one a share of the PC's graphics card (GPU partitioning, or
+GPU-P), so each can run games. It sets them up with no prompts, checks that they stay set up correctly, and keeps
+their graphics drivers in step with the host's.
+
+- Supports both Windows Server and regular Windows as host
+- New VM with no prompts: Windows 11, Ubuntu or Debian install unattended from an ISO, get their share of the GPU, and
+  come up ready to use. Static IPs are optional.
+- Each VM gets a share of the GPU (25%, 50% and so on), and the app tracks how much of the card is committed.
+- Every VM is checked against the settings GPU partitioning needs. Anything wrong is flagged with a one-click Fix.
+- Supports installing the GPU's driver on Windows Server for cards that try to prevent it (AMD....)
+- Host driver updates are handled: it finds and installs the new AMD or NVIDIA driver, including on Windows Server, then
+  copies it into every VM that needs it.
+- On AMD, Windows guests get AMD's separate OpenGL driver too, so OpenGL games start.
+- Dedicated GPUs (DDA) on Windows Server, when a VM should have a whole card to itself.
+- Crash safety: an interrupted change is journaled and can be resumed or rolled back.
+
+## Details
+
 An elevated WPF app (Fluent theme via WPF-UI) for a Hyper-V host. It creates GPU-P gaming VMs and maintains them, applying
 rules R1–R12 automatically. The spec is the Nov 4, 2026 "GPU-P VM Manager — App Spec".
 
